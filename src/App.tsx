@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, setDoc, writeBatch } from 'firebase/firestore';
 import { db } from './firebase';
 import { EVENT_OPTIONS, generateTemplateItems, type EventType, type TemplateItem } from './templates';
+import { getAmazonSearchUrl, getRakutenSearchUrl } from './affiliate';
 
 type Item = {
   id: string;
@@ -516,6 +517,39 @@ function App() {
               <div style={{ flexGrow: 1 }}>
                 <div style={{ fontWeight: 'bold', fontSize: '18px', textDecoration: item.completed ? 'line-through' : 'none' }}>{item.name}</div>
                 <div style={{ fontSize: '12px', color: '#666' }}>担当: {displayAssignee}</div>
+                <div style={{ fontSize: '12px', color: '#666' }}>担当: {displayAssignee}</div>
+
+                {/* 【追加】備品(gear)かつ未完了のアイテムにだけ通販リンクを表示 */}
+                {item.category === 'gear' && !item.completed && (
+                  <div style={{ display: 'flex', gap: '6px', marginTop: '6px' }}>
+                    <a
+                      href={getAmazonSearchUrl(item.name)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      style={{
+                        fontSize: '11px', padding: '3px 8px', borderRadius: '4px',
+                        backgroundColor: '#FFF8E1', color: '#E65100', border: '1px solid #FFE0B2',
+                        textDecoration: 'none', fontWeight: 'bold'
+                      }}
+                    >
+                      🛒 Amazon
+                    </a>
+                    <a
+                      href={getRakutenSearchUrl(item.name)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      style={{
+                        fontSize: '11px', padding: '3px 8px', borderRadius: '4px',
+                        backgroundColor: '#FFEBEE', color: '#C62828', border: '1px solid #FFCDD2',
+                        textDecoration: 'none', fontWeight: 'bold'
+                      }}
+                    >
+                      🛍️ 楽天
+                    </a>
+                  </div>
+                )}
               </div>
               <button 
                 onClick={(e) => deleteItem(item.id, e)} 
@@ -527,7 +561,12 @@ function App() {
           );
         })}
       </div>
-
+      {/* 【追加】景品表示法（ステマ規制）対応のPR表記 */}
+      {items.some(item => item.category === 'gear') && (
+        <p style={{ textAlign: 'center', fontSize: '11px', color: '#999', marginTop: '-50px', marginBottom: '80px' }}>
+          ※商品リンクにはアフィリエイト（PR）が含まれます
+        </p>
+      )}
       {/* 追加ボタン（＋） */}
       <button 
         onClick={() => setIsModalOpen(true)} 
