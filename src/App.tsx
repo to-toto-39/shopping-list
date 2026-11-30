@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
-// 【追加】ドキュメント作成・上書き用の setDoc を追加
-import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, setDoc } from 'firebase/firestore';
+// 【追加】複数データを一気に更新する writeBatch を追加
+import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, setDoc, writeBatch } from 'firebase/firestore';
 import { db } from './firebase';
 
 type Item = {
@@ -12,13 +12,11 @@ type Item = {
   createdAt?: number;
 };
 
-// 【新規追加】メンバーの型定義
 type Member = {
   name: string;
   color: string;
 };
 
-// メンバーに自動で割り当てるカラーパレット（見分けやすい色）
 const COLOR_PALETTE = [
   '#F07D0D', // オレンジ
   '#38FEDB', // シアン
@@ -50,7 +48,6 @@ const getOrCreateRoomId = (): string => {
 function App() {
   const [roomId] = useState<string>(() => getOrCreateRoomId());
 
-  // 【新規追加】部屋タイトルとメンバー一覧をstateで管理
   const [roomTitle, setRoomTitle] = useState('買い出しリスト');
   const [members, setMembers] = useState<Member[]>(DEFAULT_MEMBERS);
 
@@ -60,13 +57,17 @@ function App() {
   const [selectedMember, setSelectedMember] = useState<Member>(UNDECIDED_MEMBER);
   const [copied, setCopied] = useState(false);
 
-  // 【新規追加】部屋設定モーダル用のstate
+  // 部屋設定モーダル用
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [editTitle, setEditTitle] = useState('');
   const [editMembers, setEditMembers] = useState<Member[]>([]);
   const [newMemberName, setNewMemberName] = useState('');
 
-  // 1. 【新規追加】部屋情報（タイトル＆メンバー）をリアルタイム監視
+  // 【新規追加】ランダム割り振り演出用のstate
+  const [isShuffling, setIsShuffling] = useState(false);
+  const [shuffleTick, setShuffleTick] = useState(0);
+
+  // 1. 部屋情報（タイトル＆メンバー）をリアルタイム監視
   useEffect(() => {
     const roomRef = doc(db, 'rooms', roomId);
     const unsubscribe = onSnapshot(roomRef, (snapshot) => {
@@ -94,7 +95,6 @@ function App() {
           createdAt: data.createdAt || 0,
         } as Item;
       });
-      // 追加した順に並び替え
       firebaseItems.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
       setItems(firebaseItems);
     });
@@ -139,7 +139,7 @@ function App() {
     setTimeout(() => setCopied(false), 2000);
   };
 
-  // 【新規追加】設定モーダルを開く
+  // 設定モーダルを開く
   const openSettings = () => {
     setEditTitle(roomTitle);
     setEditMembers([...members]);
@@ -147,22 +147,21 @@ function App() {
     setIsSettingsOpen(true);
   };
 
-  // 【新規追加】設定モーダル内でメンバーを追加
+  // メンバーを追加
   const handleAddMember = () => {
     const trimmed = newMemberName.trim();
     if (!trimmed) return;
-    // パレットから順番に色を割り当て
     const nextColor = COLOR_PALETTE[editMembers.length % COLOR_PALETTE.length];
     setEditMembers([...editMembers, { name: trimmed, color: nextColor }]);
     setNewMemberName('');
   };
 
-  // 【新規追加】設定モーダル内でメンバーを削除
+  // メンバーを削除
   const handleRemoveMember = (index: number) => {
     setEditMembers(editMembers.filter((_, i) => i !== index));
   };
 
-  // 【新規追加】部屋設定をFirebaseに保存
+  // 部屋設定を保存
   const handleSaveSettings = async () => {
     const roomRef = doc(db, 'rooms', roomId);
     await setDoc(roomRef, {
@@ -172,8 +171,44 @@ function App() {
     setIsSettingsOpen(false);
   };
 
-  // アイテム追加モーダルで選べる担当者リスト（「未定」＋ 部屋のメンバー）
+  // 【新規追加】未定アイテムをランダムに割り振る関数
+  const handleRandomAssign = () => {
+    const undecidedItems = items.filter(item => item.assignee === '未定' && !item.completed);
+    if (undecidedItems.length === 0 || members.length === 0 || isShuffling) return;
+
+    setIsShuffling(true);
+
+    // 1. 演出：80ミリ秒ごとに色と名前をパラパラ切り替える
+    const interval = setInterval(() => {
+      setShuffleTick(prev => prev + 1);
+    }, 80);
+
+    // 2. 0.8秒後に演出を止めて、Firebaseへ一括保存する
+    setTimeout(async () => {
+      clearInterval(interval);
+
+      // メンバーの順番をシャッフル（偏りを防ぐため）
+      const shuffledMembers = [...members].sort(() => Math.random() - 0.5);
+
+      // writeBatch で複数アイテムの更新を1回にまとめる
+      const batch = writeBatch(db);
+      undecidedItems.forEach((item, index) => {
+        const assignedMember = shuffledMembers[index % shuffledMembers.length];
+        const itemRef = doc(db, 'rooms', roomId, 'items', item.id);
+        batch.update(itemRef, {
+          assignee: assignedMember.name,
+          color: assignedMember.color,
+        });
+      });
+
+      await batch.commit(); // 全員の画面に一斉反映！
+      setIsShuffling(false);
+    }, 800);
+  };
+
   const selectableMembers = [UNDECIDED_MEMBER, ...members];
+  // 未定（かつ未完了）のアイテム数をカウント
+  const undecidedCount = items.filter(item => item.assignee === '未定' && !item.completed).length;
 
   return (
     <div style={{ maxWidth: '400px', margin: '0 auto', padding: '20px', fontFamily: 'sans-serif', minHeight: '100vh', position: 'relative' }}>
@@ -206,7 +241,7 @@ function App() {
       </div>
 
       {/* メンバー一覧 */}
-      <div style={{ display: 'flex', gap: '12px', marginBottom: '30px', flexWrap: 'wrap' }}>
+      <div style={{ display: 'flex', gap: '12px', marginBottom: '20px', flexWrap: 'wrap' }}>
         {members.map((member, index) => (
           <div key={`${member.name}-${index}`} style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
             <div style={{ width: '18px', height: '18px', backgroundColor: member.color, borderRadius: '4px' }}></div>
@@ -215,31 +250,63 @@ function App() {
         ))}
       </div>
 
+      {/* 【新規追加】未定アイテムがある時だけ出るランダム割り振りボタン */}
+      {undecidedCount > 0 && members.length > 0 && (
+        <button
+          onClick={handleRandomAssign}
+          disabled={isShuffling}
+          style={{
+            width: '100%',
+            padding: '12px',
+            marginBottom: '25px',
+            borderRadius: '10px',
+            border: 'none',
+            backgroundColor: isShuffling ? '#999' : '#333',
+            color: 'white',
+            fontWeight: 'bold',
+            fontSize: '14px',
+            cursor: isShuffling ? 'default' : 'pointer',
+            transition: 'all 0.2s',
+            boxShadow: '0 2px 6px rgba(0,0,0,0.15)',
+          }}
+        >
+          {isShuffling ? '🎲 担当者を抽選中...' : `🎲 未定の${undecidedCount}件をランダム割り振り`}
+        </button>
+      )}
+
       {/* アイテム一覧 */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', paddingBottom: '80px' }}>
-        {items.map((item) => (
-          <div 
-            key={item.id} 
-            onClick={() => toggleComplete(item.id, item.completed)} 
-            style={{ 
-              display: 'flex', alignItems: 'center', gap: '15px', paddingBottom: '10px', 
-              borderBottom: '1px solid #eee', cursor: 'pointer', 
-              opacity: item.completed ? 0.5 : 1, transition: 'opacity 0.2s' 
-            }}
-          >
-            <div style={{ width: '30px', height: '30px', backgroundColor: item.color, borderRadius: '6px', flexShrink: 0 }}></div>
-            <div style={{ flexGrow: 1 }}>
-              <div style={{ fontWeight: 'bold', fontSize: '18px', textDecoration: item.completed ? 'line-through' : 'none' }}>{item.name}</div>
-              <div style={{ fontSize: '12px', color: '#666' }}>担当: {item.assignee}</div>
-            </div>
-            <button 
-              onClick={(e) => deleteItem(item.id, e)} 
-              style={{ background: 'none', border: 'none', fontSize: '18px', color: '#999', cursor: 'pointer', padding: '5px', borderRadius: '50%' }}
+        {items.map((item, idx) => {
+          // 抽選中かつ未定アイテムなら、仮の色と名前をパラパラ表示する
+          const isTarget = isShuffling && item.assignee === '未定' && !item.completed;
+          const tempMember = isTarget ? members[(shuffleTick + idx) % members.length] : null;
+          const displayColor = tempMember ? tempMember.color : item.color;
+          const displayAssignee = tempMember ? tempMember.name : item.assignee;
+
+          return (
+            <div 
+              key={item.id} 
+              onClick={() => toggleComplete(item.id, item.completed)} 
+              style={{ 
+                display: 'flex', alignItems: 'center', gap: '15px', paddingBottom: '10px', 
+                borderBottom: '1px solid #eee', cursor: 'pointer', 
+                opacity: item.completed ? 0.5 : 1, transition: 'opacity 0.2s' 
+              }}
             >
-              ✕
-            </button>
-          </div>
-        ))}
+              <div style={{ width: '30px', height: '30px', backgroundColor: displayColor, borderRadius: '6px', flexShrink: 0, transition: 'background-color 0.08s' }}></div>
+              <div style={{ flexGrow: 1 }}>
+                <div style={{ fontWeight: 'bold', fontSize: '18px', textDecoration: item.completed ? 'line-through' : 'none' }}>{item.name}</div>
+                <div style={{ fontSize: '12px', color: '#666' }}>担当: {displayAssignee}</div>
+              </div>
+              <button 
+                onClick={(e) => deleteItem(item.id, e)} 
+                style={{ background: 'none', border: 'none', fontSize: '18px', color: '#999', cursor: 'pointer', padding: '5px', borderRadius: '50%' }}
+              >
+                ✕
+              </button>
+            </div>
+          );
+        })}
       </div>
 
       {/* 追加ボタン（＋） */}
@@ -292,7 +359,7 @@ function App() {
         </div>
       )}
 
-      {/* 【新規追加】部屋設定モーダル */}
+      {/* 部屋設定モーダル */}
       {isSettingsOpen && (
         <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', zIndex: 10 }}>
           <div style={{ backgroundColor: 'white', padding: '20px', borderRadius: '12px', width: '100%', maxWidth: '350px', boxShadow: '0 4px 20px rgba(0,0,0,0.2)', maxHeight: '85vh', overflowY: 'auto' }}>
