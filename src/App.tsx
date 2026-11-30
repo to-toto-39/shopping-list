@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, setDoc, writeBatch } from 'firebase/firestore';
 import { db } from './firebase';
-import { EVENT_OPTIONS, generateTemplateItems, type EventType } from './templates';
+import { EVENT_OPTIONS, generateTemplateItems, type EventType, type TemplateItem } from './templates';
 
 type Item = {
   id: string;
@@ -18,7 +18,6 @@ type Member = {
   color: string;
 };
 
-// 【新規追加】マイテンプレートの型定義
 type MyTemplate = {
   id: string;
   name: string;
@@ -79,12 +78,19 @@ function App() {
 
   // テンプレートモーダル用
   const [isTemplateOpen, setIsTemplateOpen] = useState(false);
-  const [templateTab, setTemplateTab] = useState<'preset' | 'my'>('preset');
+  const [templateTab, setTemplateTab] = useState<'ai' | 'preset' | 'my'>('ai');
   const [eventType, setEventType] = useState<EventType>('bbq');
   const [peopleCount, setPeopleCount] = useState(4);
   const [excludedIndices, setExcludedIndices] = useState<number[]>([]);
 
-  // 【新規追加】マイテンプレート用のstate（初期値はlocalStorageから読み込み）
+  // 【新規追加】AI生成用のstate
+  const [aiPrompt, setAiPrompt] = useState('');
+  const [isGeneratingAi, setIsGeneratingAi] = useState(false);
+  const [aiError, setAiError] = useState('');
+  const [aiGeneratedItems, setAiGeneratedItems] = useState<TemplateItem[]>([]);
+  const [aiExcludedIndices, setAiExcludedIndices] = useState<number[]>([]);
+
+  // マイテンプレート用
   const [myTemplates, setMyTemplates] = useState<MyTemplate[]>(() => {
     try {
       const saved = localStorage.getItem(MY_TEMPLATES_KEY);
@@ -232,6 +238,7 @@ function App() {
     setPeopleCount(Math.max(2, members.length));
     setExcludedIndices([]);
     setNewTemplateName(roomTitle);
+    setAiError('');
     setIsTemplateOpen(true);
   };
 
@@ -276,7 +283,76 @@ function App() {
     setIsTemplateOpen(false);
   };
 
-  // 【新規追加】現在のリストをマイテンプレートとして保存
+  // 【新規追加】AIにリストを生成してもらう
+  const handleGenerateAi = async () => {
+    if (!aiPrompt.trim() || isGeneratingAi) return;
+    setIsGeneratingAi(true);
+    setAiError('');
+    setAiGeneratedItems([]);
+    setAiExcludedIndices([]);
+
+    try {
+      const res = await fetch('/api/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: aiPrompt.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || '生成に失敗しました');
+      }
+      if (Array.isArray(data.items) && data.items.length > 0) {
+        setAiGeneratedItems(data.items);
+      } else {
+        setAiError('アイテムを生成できませんでした。もう少し具体的に入力してみてください。');
+      }
+    } catch (err: any) {
+      setAiError(err.message || '通信エラーが発生しました');
+    } finally {
+      setIsGeneratingAi(false);
+    }
+  };
+
+  const toggleAiItem = (index: number) => {
+    setAiExcludedIndices(prev =>
+      prev.includes(index) ? prev.filter(i => i !== index) : [...prev, index]
+    );
+  };
+
+  // 【新規追加】AIが生成したリストをFirestoreに一括追加
+  const handleApplyAiItems = async () => {
+    const itemsToAdd = aiGeneratedItems.filter((_, idx) => !aiExcludedIndices.includes(idx));
+    if (itemsToAdd.length === 0) return;
+
+    const batch = writeBatch(db);
+    const itemsCollection = collection(db, 'rooms', roomId, 'items');
+    const baseTime = Date.now();
+
+    itemsToAdd.forEach((item, idx) => {
+      const newDocRef = doc(itemsCollection);
+      batch.set(newDocRef, {
+        name: item.name,
+        assignee: UNDECIDED_MEMBER.name,
+        color: UNDECIDED_MEMBER.color,
+        completed: false,
+        category: item.category || 'food',
+        createdAt: baseTime + idx,
+      });
+    });
+
+    if (roomTitle === '買い出しリスト' && aiPrompt.trim()) {
+      const roomRef = doc(db, 'rooms', roomId);
+      batch.set(roomRef, {
+        title: aiPrompt.trim().slice(0, 20),
+        members: members,
+      }, { merge: true });
+    }
+
+    await batch.commit();
+    setIsTemplateOpen(false);
+  };
+
+  // 現在のリストをマイテンプレートとして保存
   const handleSaveCurrentAsTemplate = () => {
     if (items.length === 0) return;
     const name = newTemplateName.trim() || 'マイテンプレート';
@@ -291,7 +367,7 @@ function App() {
     setNewTemplateName('');
   };
 
-  // 【新規追加】マイテンプレートを削除
+  // マイテンプレートを削除
   const handleDeleteMyTemplate = (id: string) => {
     if (!window.confirm('このマイテンプレートを削除しますか？')) return;
     const updated = myTemplates.filter(t => t.id !== id);
@@ -299,7 +375,7 @@ function App() {
     localStorage.setItem(MY_TEMPLATES_KEY, JSON.stringify(updated));
   };
 
-  // 【新規追加】マイテンプレートを現在の部屋に一括追加
+  // マイテンプレートを現在の部屋に一括追加
   const handleApplyMyTemplate = async (template: MyTemplate) => {
     if (template.items.length === 0) return;
     const batch = writeBatch(db);
@@ -413,7 +489,7 @@ function App() {
               boxShadow: '0 3px 8px rgba(240, 125, 13, 0.3)',
             }}
           >
-            ✨ テンプレートからリストを作成
+            ✨ AI・テンプレからリストを作成
           </button>
         </div>
       )}
@@ -460,41 +536,122 @@ function App() {
         ＋
       </button>
 
-      {/* テンプレートモーダル（イベント別 ＆ マイテンプレ） */}
+      {/* テンプレートモーダル（AI生成 / イベント別 / マイテンプレ） */}
       {isTemplateOpen && (
         <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', zIndex: 10 }}>
           <div style={{ backgroundColor: 'white', padding: '20px', borderRadius: '12px', width: '100%', maxWidth: '360px', boxShadow: '0 4px 20px rgba(0,0,0,0.2)', maxHeight: '85vh', overflowY: 'auto' }}>
-            <h2 style={{ marginTop: 0, fontSize: '18px', marginBottom: '12px' }}>✨ テンプレート</h2>
+            <h2 style={{ marginTop: 0, fontSize: '18px', marginBottom: '12px' }}>✨ リストを作成</h2>
 
-            {/* タブ切り替え */}
-            <div style={{ display: 'flex', gap: '6px', marginBottom: '16px', backgroundColor: '#f0f0f0', padding: '4px', borderRadius: '8px' }}>
+            {/* 3つのタブ切り替え */}
+            <div style={{ display: 'flex', gap: '4px', marginBottom: '16px', backgroundColor: '#f0f0f0', padding: '4px', borderRadius: '8px' }}>
+              <button
+                onClick={() => setTemplateTab('ai')}
+                style={{
+                  flex: 1, padding: '8px 4px', borderRadius: '6px', border: 'none', cursor: 'pointer', fontSize: '12px', fontWeight: 'bold',
+                  backgroundColor: templateTab === 'ai' ? 'white' : 'transparent',
+                  color: templateTab === 'ai' ? '#E65100' : '#666',
+                  boxShadow: templateTab === 'ai' ? '0 1px 3px rgba(0,0,0,0.1)' : 'none',
+                }}
+              >
+                ✨ AI生成
+              </button>
               <button
                 onClick={() => setTemplateTab('preset')}
                 style={{
-                  flex: 1, padding: '8px', borderRadius: '6px', border: 'none', cursor: 'pointer', fontSize: '13px', fontWeight: 'bold',
+                  flex: 1, padding: '8px 4px', borderRadius: '6px', border: 'none', cursor: 'pointer', fontSize: '12px', fontWeight: 'bold',
                   backgroundColor: templateTab === 'preset' ? 'white' : 'transparent',
                   color: templateTab === 'preset' ? '#333' : '#666',
                   boxShadow: templateTab === 'preset' ? '0 1px 3px rgba(0,0,0,0.1)' : 'none',
                 }}
               >
-                イベント別
+                定番イベント
               </button>
               <button
                 onClick={() => setTemplateTab('my')}
                 style={{
-                  flex: 1, padding: '8px', borderRadius: '6px', border: 'none', cursor: 'pointer', fontSize: '13px', fontWeight: 'bold',
+                  flex: 1, padding: '8px 4px', borderRadius: '6px', border: 'none', cursor: 'pointer', fontSize: '12px', fontWeight: 'bold',
                   backgroundColor: templateTab === 'my' ? 'white' : 'transparent',
                   color: templateTab === 'my' ? '#333' : '#666',
                   boxShadow: templateTab === 'my' ? '0 1px 3px rgba(0,0,0,0.1)' : 'none',
                 }}
               >
-                マイテンプレ ({myTemplates.length})
+                マイ({myTemplates.length})
               </button>
             </div>
 
-            {templateTab === 'preset' ? (
+            {templateTab === 'ai' && (
               <>
-                {/* イベント選択 */}
+                <div style={{ fontSize: '12px', color: '#666', marginBottom: '8px' }}>
+                  どんなイベントか自由に入力してください
+                </div>
+                <div style={{ display: 'flex', gap: '6px', marginBottom: '12px' }}>
+                  <input
+                    type="text"
+                    value={aiPrompt}
+                    onChange={(e) => setAiPrompt(e.target.value)}
+                    placeholder="例：たこパ 6人、スノボ旅行 4人"
+                    style={{ flexGrow: 1, padding: '10px', fontSize: '14px', borderRadius: '8px', border: '1px solid #ccc' }}
+                  />
+                  <button
+                    onClick={handleGenerateAi}
+                    disabled={isGeneratingAi || !aiPrompt.trim()}
+                    style={{
+                      padding: '10px 14px', borderRadius: '8px', border: 'none',
+                      backgroundColor: isGeneratingAi || !aiPrompt.trim() ? '#ccc' : COLOR_PALETTE[0],
+                      color: 'white', fontWeight: 'bold', fontSize: '13px',
+                      cursor: isGeneratingAi || !aiPrompt.trim() ? 'default' : 'pointer', flexShrink: 0
+                    }}
+                  >
+                    {isGeneratingAi ? '生成中...' : '作成'}
+                  </button>
+                </div>
+
+                {aiError && (
+                  <div style={{ padding: '10px', backgroundColor: '#FFEBEE', color: '#C62828', borderRadius: '6px', fontSize: '12px', marginBottom: '12px' }}>
+                    {aiError}
+                  </div>
+                )}
+
+                {aiGeneratedItems.length > 0 && (
+                  <>
+                    <div style={{ fontSize: '12px', color: '#666', marginBottom: '8px' }}>
+                      AIの提案（タップで除外できます）
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '16px', maxHeight: '220px', overflowY: 'auto' }}>
+                      {aiGeneratedItems.map((item, idx) => {
+                        const isIncluded = !aiExcludedIndices.includes(idx);
+                        return (
+                          <div
+                            key={idx}
+                            onClick={() => toggleAiItem(idx)}
+                            style={{
+                              display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 10px',
+                              borderRadius: '6px', backgroundColor: isIncluded ? '#f5f5f5' : '#fafafa',
+                              opacity: isIncluded ? 1 : 0.45, cursor: 'pointer', fontSize: '14px',
+                            }}
+                          >
+                            <input type="checkbox" checked={isIncluded} readOnly style={{ cursor: 'pointer' }} />
+                            <span style={{ textDecoration: isIncluded ? 'none' : 'line-through' }}>{item.name}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '10px' }}>
+                  <button onClick={() => setIsTemplateOpen(false)} style={{ padding: '8px 16px', borderRadius: '6px', border: 'none', backgroundColor: '#eee', cursor: 'pointer' }}>閉じる</button>
+                  {aiGeneratedItems.length > 0 && (
+                    <button onClick={handleApplyAiItems} style={{ padding: '8px 16px', borderRadius: '6px', border: 'none', backgroundColor: COLOR_PALETTE[0], color: 'white', cursor: 'pointer', fontWeight: 'bold' }}>
+                      {aiGeneratedItems.length - aiExcludedIndices.length}件を一括追加
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+
+            {templateTab === 'preset' && (
+              <>
                 <div style={{ display: 'flex', gap: '8px', marginBottom: '18px' }}>
                   {EVENT_OPTIONS.map(opt => (
                     <button
@@ -514,7 +671,6 @@ function App() {
                   ))}
                 </div>
 
-                {/* 人数選択 */}
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '18px', padding: '10px 12px', backgroundColor: '#f9f9f9', borderRadius: '8px' }}>
                   <span style={{ fontSize: '14px', fontWeight: 'bold' }}>参加人数</span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
@@ -534,7 +690,6 @@ function App() {
                   </div>
                 </div>
 
-                {/* 生成プレビュー */}
                 <div style={{ fontSize: '12px', color: '#666', marginBottom: '8px' }}>追加するアイテム（タップで除外できます）</div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '20px', maxHeight: '200px', overflowY: 'auto' }}>
                   {previewItems.map((item, idx) => {
@@ -563,9 +718,10 @@ function App() {
                   </button>
                 </div>
               </>
-            ) : (
+            )}
+
+            {templateTab === 'my' && (
               <>
-                {/* 今のリストを保存するエリア */}
                 <div style={{ padding: '12px', backgroundColor: '#f9f9f9', borderRadius: '8px', marginBottom: '16px' }}>
                   <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#555', marginBottom: '8px' }}>
                     今のリスト（{items.length}件）を保存
@@ -593,7 +749,6 @@ function App() {
                   </div>
                 </div>
 
-                {/* 保存済みマイテンプレ一覧 */}
                 {myTemplates.length === 0 ? (
                   <p style={{ textAlign: 'center', color: '#888', fontSize: '13px', padding: '20px 0' }}>
                     保存されたマイテンプレートはまだありません
