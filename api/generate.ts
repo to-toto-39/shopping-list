@@ -1,10 +1,9 @@
 declare const process: { env: Record<string, string | undefined> };
 
-// 混雑時に自動で切り替えるモデルの優先順位
+// 試行するモデル（古い2.x系を外し、現行の軽量系を試す）
 const MODELS = [
   'gemini-3.8-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.0-flash',
+  'gemini-3.8-flash-lite',
 ];
 
 export default async function handler(req: any, res: any) {
@@ -23,9 +22,8 @@ export default async function handler(req: any, res: any) {
   }
 
   const systemPrompt = `あなたはイベントの買い出しリストを作成するアシスタントです。
-ユーザーの入力（例：「たこパ 6人」「1泊2日のスノボ旅行 4人」など）に合わせて、必要な買い出し・持ち物リストを6〜10個提案してください。
-分量や個数の目安が分かるものはカッコ書きで入れてください（例：「たこ焼き粉（2袋）」「紙皿・割り箸（10セット）」）。
-
+ユーザーの入力に合わせて、必要な買い出し・持ち物リストを6〜10個提案してください。
+分量や個数の目安が分かるものはカッコ書きで入れてください。
 必ず以下のJSON配列形式のみで出力してください：
 [
   { "name": "アイテム名（目安量）", "category": "food" },
@@ -33,15 +31,19 @@ export default async function handler(req: any, res: any) {
 ]
 ※ categoryは飲食物なら "food"、備品・道具・消耗品なら "gear" にしてください。`;
 
-  let lastStatus = 500;
+  const errors: string[] = [];
 
   for (const model of MODELS) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 10000); // 10秒でタイムアウト
+
     try {
       const response = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             contents: [
               {
@@ -55,6 +57,8 @@ export default async function handler(req: any, res: any) {
         }
       );
 
+      clearTimeout(timeoutId);
+
       if (response.ok) {
         const data = await response.json();
         const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
@@ -62,23 +66,14 @@ export default async function handler(req: any, res: any) {
         return res.status(200).json({ items });
       }
 
-      lastStatus = response.status;
-      // 503(混雑) や 404(モデル非対応) の場合は次のモデルを試す
-      if (response.status === 503 || response.status === 404 || response.status === 429) {
-        continue;
-      }
-
-      break;
-    } catch {
-      continue;
+      errors.push(`${model}: ${response.status}`);
+    } catch (err: any) {
+      clearTimeout(timeoutId);
+      errors.push(`${model}: ${err.name === 'AbortError' ? 'タイムアウト(10秒)' : '通信エラー'}`);
     }
   }
 
-  if (lastStatus === 503 || lastStatus === 429) {
-    return res.status(503).json({
-      error: 'ただいまAIが混み合っています。少し時間を空けてからもう一度お試しください。',
-    });
-  }
-
-  return res.status(500).json({ error: 'リストの生成に失敗しました。もう一度お試しください。' });
+  return res.status(503).json({
+    error: `生成できませんでした（詳細: ${errors.join(' / ')}）`,
+  });
 }
