@@ -3,27 +3,41 @@ import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, setDoc, writ
 import { db } from './firebase';
 import { EVENT_OPTIONS, generateTemplateItems, type EventType, type TemplateItem } from './templates';
 import { getAmazonSearchUrl, getRakutenSearchUrl } from './affiliate';
+import { Onboarding } from './Onboarding';
+import { AdBanner } from './AdBanner';
+import { Footer } from './Footer';
 
+// ==========================================
+// 1. 型定義（データの設計図）
+// ==========================================
+
+// 買い物リストの1アイテムのデータ構造
 type Item = {
   id: string;
   name: string;
-  assignee: string;
-  color: string;
+  assignee: string; // 担当者名
+  color: string;    // 担当者の色
   completed: boolean;
   createdAt?: number;
-  category?: 'food' | 'gear';
+  category?: 'food' | 'gear'; // 飲食物か備品か（アフィリエイト表示の判定に使用）
 };
 
+// メンバーのデータ構造
 type Member = {
   name: string;
   color: string;
 };
 
+// ブラウザに保存するマイテンプレートのデータ構造
 type MyTemplate = {
   id: string;
   name: string;
   items: string[];
 };
+
+// ==========================================
+// 2. 定数・ヘルパー関数（使い回す設定や小さな処理）
+// ==========================================
 
 const MY_TEMPLATES_KEY = 'my-shopping-templates';
 
@@ -44,54 +58,72 @@ const DEFAULT_MEMBERS: Member[] = [
   { name: 'Cさん', color: COLOR_PALETTE[2] },
 ];
 
-const getOrCreateRoomId = (): string => {
+// URLの「?room=xxxx」から部屋IDを取得する（なければ null を返す）
+const getInitialRoomId = (): string | null => {
   const params = new URLSearchParams(window.location.search);
-  const existingRoomId = params.get('room');
-  if (existingRoomId) return existingRoomId;
-
-  const newRoomId = Math.random().toString(36).substring(2, 9);
-  const newUrl = `${window.location.pathname}?room=${newRoomId}`;
-  window.history.replaceState(null, '', newUrl);
-  return newRoomId;
+  return params.get('room');
 };
 
-function App() {
-  const [roomId] = useState<string>(() => getOrCreateRoomId());
+// タイムスタンプ（ミリ秒）を「11/30 21:30」のような表示用文字列に変換する
+const formatAddedTime = (timestamp?: number): string => {
+  if (!timestamp) return '';
+  const date = new Date(timestamp);
+  const month = date.getMonth() + 1;
+  const day = date.getDate();
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  return `${month}/${day} ${hours}:${minutes}`;
+};
 
+// ==========================================
+// 3. メインコンポーネント
+// ==========================================
+
+function App() {
+  // 現在開いている部屋のID（nullの場合はOnboarding画面を表示）
+  const [roomId, setRoomId] = useState<string | null>(() => getInitialRoomId());
+
+  // 部屋の基本情報（Firestoreとリアルタイム同期）
   const [roomTitle, setRoomTitle] = useState('買い出しリスト');
   const [members, setMembers] = useState<Member[]>(DEFAULT_MEMBERS);
-
   const [items, setItems] = useState<Item[]>([]);
+
+  // アイテム追加モーダル用の状態
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [inputText, setInputText] = useState('');
   const [selectedMember, setSelectedMember] = useState<Member>(UNDECIDED_MEMBER);
   const [copied, setCopied] = useState(false);
 
-  // 部屋設定モーダル用
+  // アイテム編集モーダル用の状態（商品名タップで開く）
+  const [editingItem, setEditingItem] = useState<Item | null>(null);
+  const [editItemName, setEditItemName] = useState('');
+  const [editItemMember, setEditItemMember] = useState<Member>(UNDECIDED_MEMBER);
+
+  // 部屋設定モーダル用の状態
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [editTitle, setEditTitle] = useState('');
   const [editMembers, setEditMembers] = useState<Member[]>([]);
   const [newMemberName, setNewMemberName] = useState('');
 
-  // ランダム割り振り演出用
+  // ランダム割り振りのアニメーション用
   const [isShuffling, setIsShuffling] = useState(false);
   const [shuffleTick, setShuffleTick] = useState(0);
 
-  // テンプレートモーダル用
+  // テンプレートモーダル（AI生成・定番・マイテンプレ）用の状態
   const [isTemplateOpen, setIsTemplateOpen] = useState(false);
   const [templateTab, setTemplateTab] = useState<'ai' | 'preset' | 'my'>('ai');
   const [eventType, setEventType] = useState<EventType>('bbq');
   const [peopleCount, setPeopleCount] = useState(4);
   const [excludedIndices, setExcludedIndices] = useState<number[]>([]);
 
-  // 【新規追加】AI生成用のstate
+  // AI生成タブ用の状態
   const [aiPrompt, setAiPrompt] = useState('');
   const [isGeneratingAi, setIsGeneratingAi] = useState(false);
   const [aiError, setAiError] = useState('');
   const [aiGeneratedItems, setAiGeneratedItems] = useState<TemplateItem[]>([]);
   const [aiExcludedIndices, setAiExcludedIndices] = useState<number[]>([]);
 
-  // マイテンプレート用
+  // マイテンプレート用の状態（ブラウザのlocalStorageに保存）
   const [myTemplates, setMyTemplates] = useState<MyTemplate[]>(() => {
     try {
       const saved = localStorage.getItem(MY_TEMPLATES_KEY);
@@ -102,8 +134,13 @@ function App() {
   });
   const [newTemplateName, setNewTemplateName] = useState('');
 
-  // 1. 部屋情報（タイトル＆メンバー）をリアルタイム監視
+  // ------------------------------------------
+  // 4. Firestoreとのリアルタイム同期処理
+  // ------------------------------------------
+
+  // 部屋情報（タイトル＆メンバー）を監視し、変更があれば自動で画面を更新
   useEffect(() => {
+    if (!roomId) return;
     const roomRef = doc(db, 'rooms', roomId);
     const unsubscribe = onSnapshot(roomRef, (snapshot) => {
       if (snapshot.exists()) {
@@ -115,8 +152,9 @@ function App() {
     return () => unsubscribe();
   }, [roomId]);
 
-  // 2. アイテム一覧をリアルタイム監視
+  // アイテム一覧を監視し、追加・編集・削除があれば自動で画面を更新
   useEffect(() => {
+    if (!roomId) return;
     const itemsCollection = collection(db, 'rooms', roomId, 'items');
     const unsubscribe = onSnapshot(itemsCollection, (snapshot) => {
       const firebaseItems = snapshot.docs.map(doc => {
@@ -131,15 +169,20 @@ function App() {
           category: data.category,
         } as Item;
       });
+      // 追加された古い順（昇順）に並べる
       firebaseItems.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
       setItems(firebaseItems);
     });
     return () => unsubscribe();
   }, [roomId]);
 
-  // アイテムを追加
+  // ------------------------------------------
+  // 5. アイテムの追加・編集・完了・削除処理
+  // ------------------------------------------
+
+  // 新しいアイテムをFirestoreに追加
   const handleSave = async () => {
-    if (!inputText.trim()) return;
+    if (!inputText.trim() || !roomId) return;
     const itemsCollection = collection(db, 'rooms', roomId, 'items');
     await addDoc(itemsCollection, {
       name: inputText.trim(),
@@ -153,8 +196,30 @@ function App() {
     setIsModalOpen(false);
   };
 
-  // 完了状態を切り替え
-  const toggleComplete = async (id: string, currentCompleted: boolean) => {
+  // 商品名をタップしたときに編集モーダルを開く
+  const openEditItemModal = (item: Item) => {
+    setEditingItem(item);
+    setEditItemName(item.name);
+    const matched = [UNDECIDED_MEMBER, ...members].find(m => m.name === item.assignee);
+    setEditItemMember(matched || { name: item.assignee, color: item.color });
+  };
+
+  // 編集モーダルの内容をFirestoreに保存
+  const handleUpdateItem = async () => {
+    if (!editingItem || !editItemName.trim() || !roomId) return;
+    const itemRef = doc(db, 'rooms', roomId, 'items', editingItem.id);
+    await updateDoc(itemRef, {
+      name: editItemName.trim(),
+      assignee: editItemMember.name,
+      color: editItemMember.color,
+    });
+    setEditingItem(null);
+  };
+
+  // 色付き四角ボックスをタップしたときに完了状態を切り替え
+  const toggleComplete = async (id: string, currentCompleted: boolean, e: React.MouseEvent) => {
+    e.stopPropagation(); // 親要素のクリック（編集モーダルが開く処理）を止める
+    if (!roomId) return;
     const itemRef = doc(db, 'rooms', roomId, 'items', id);
     await updateDoc(itemRef, { completed: !currentCompleted });
   };
@@ -162,20 +227,25 @@ function App() {
   // アイテムを削除
   const deleteItem = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    if (!roomId) return;
     if (window.confirm('このアイテムを削除しますか？')) {
       const itemRef = doc(db, 'rooms', roomId, 'items', id);
       await deleteDoc(itemRef);
     }
   };
 
-  // URLをコピー
+  // ------------------------------------------
+  // 6. 共有・部屋設定・ランダム割り振り処理
+  // ------------------------------------------
+
+  // 現在のURLをクリップボードにコピー
   const copyShareUrl = () => {
     navigator.clipboard.writeText(window.location.href);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
 
-  // 設定モーダルを開く
+  // 部屋設定モーダルを開く
   const openSettings = () => {
     setEditTitle(roomTitle);
     setEditMembers([...members]);
@@ -183,7 +253,7 @@ function App() {
     setIsSettingsOpen(true);
   };
 
-  // メンバーを追加
+  // 設定モーダル内でメンバーを仮追加
   const handleAddMember = () => {
     const trimmed = newMemberName.trim();
     if (!trimmed) return;
@@ -192,13 +262,14 @@ function App() {
     setNewMemberName('');
   };
 
-  // メンバーを削除
+  // 設定モーダル内でメンバーを仮削除
   const handleRemoveMember = (index: number) => {
     setEditMembers(editMembers.filter((_, i) => i !== index));
   };
 
-  // 部屋設定を保存
+  // 部屋設定をFirestoreに保存
   const handleSaveSettings = async () => {
+    if (!roomId) return;
     const roomRef = doc(db, 'rooms', roomId);
     await setDoc(roomRef, {
       title: editTitle.trim() || '買い出しリスト',
@@ -207,16 +278,19 @@ function App() {
     setIsSettingsOpen(false);
   };
 
-  // 未定アイテムをランダムに割り振る
+  // 担当者が「未定」のアイテムをメンバー全員にランダム均等割り振り
   const handleRandomAssign = () => {
+    if (!roomId) return;
     const undecidedItems = items.filter(item => item.assignee === '未定' && !item.completed);
     if (undecidedItems.length === 0 || members.length === 0 || isShuffling) return;
 
     setIsShuffling(true);
+    // 0.08秒ごとに色を点滅させる演出
     const interval = setInterval(() => {
       setShuffleTick(prev => prev + 1);
     }, 80);
 
+    // 0.8秒後に確定してFirestoreへ一括書き込み
     setTimeout(async () => {
       clearInterval(interval);
       const shuffledMembers = [...members].sort(() => Math.random() - 0.5);
@@ -234,7 +308,10 @@ function App() {
     }, 800);
   };
 
-  // テンプレートモーダルを開く
+  // ------------------------------------------
+  // 7. テンプレート・AI生成・マイテンプレ処理
+  // ------------------------------------------
+
   const openTemplateModal = () => {
     setPeopleCount(Math.max(2, members.length));
     setExcludedIndices([]);
@@ -243,14 +320,16 @@ function App() {
     setIsTemplateOpen(true);
   };
 
+  // 定番テンプレのチェックON/OFF
   const toggleTemplateItem = (index: number) => {
     setExcludedIndices(prev =>
       prev.includes(index) ? prev.filter(i => i !== index) : [...prev, index]
     );
   };
 
-  // イベント別テンプレートを一括追加
+  // 定番テンプレを一括でリストに追加
   const handleApplyTemplate = async () => {
+    if (!roomId) return;
     const generated = generateTemplateItems(eventType, peopleCount);
     const itemsToAdd = generated.filter((_, idx) => !excludedIndices.includes(idx));
     if (itemsToAdd.length === 0) return;
@@ -271,6 +350,7 @@ function App() {
       });
     });
 
+    // タイトルが初期値のままならイベント名に自動更新
     if (roomTitle === '買い出しリスト') {
       const selectedEvent = EVENT_OPTIONS.find(e => e.id === eventType);
       const roomRef = doc(db, 'rooms', roomId);
@@ -284,7 +364,7 @@ function App() {
     setIsTemplateOpen(false);
   };
 
-  // 【新規追加】AIにリストを生成してもらう
+  // サーバー側（/api/generate）を呼んでAIにリストを作ってもらう
   const handleGenerateAi = async () => {
     if (!aiPrompt.trim() || isGeneratingAi) return;
     setIsGeneratingAi(true);
@@ -314,14 +394,16 @@ function App() {
     }
   };
 
+  // AI提案リストのチェックON/OFF
   const toggleAiItem = (index: number) => {
     setAiExcludedIndices(prev =>
       prev.includes(index) ? prev.filter(i => i !== index) : [...prev, index]
     );
   };
 
-  // 【新規追加】AIが生成したリストをFirestoreに一括追加
+  // AI提案リストを一括でリストに追加
   const handleApplyAiItems = async () => {
+    if (!roomId) return;
     const itemsToAdd = aiGeneratedItems.filter((_, idx) => !aiExcludedIndices.includes(idx));
     if (itemsToAdd.length === 0) return;
 
@@ -353,7 +435,7 @@ function App() {
     setIsTemplateOpen(false);
   };
 
-  // 現在のリストをマイテンプレートとして保存
+  // 今のリストをマイテンプレートとしてブラウザに保存
   const handleSaveCurrentAsTemplate = () => {
     if (items.length === 0) return;
     const name = newTemplateName.trim() || 'マイテンプレート';
@@ -376,9 +458,9 @@ function App() {
     localStorage.setItem(MY_TEMPLATES_KEY, JSON.stringify(updated));
   };
 
-  // マイテンプレートを現在の部屋に一括追加
+  // マイテンプレートを一括でリストに追加
   const handleApplyMyTemplate = async (template: MyTemplate) => {
-    if (template.items.length === 0) return;
+    if (!roomId || template.items.length === 0) return;
     const batch = writeBatch(db);
     const itemsCollection = collection(db, 'rooms', roomId, 'items');
     const baseTime = Date.now();
@@ -398,14 +480,25 @@ function App() {
     setIsTemplateOpen(false);
   };
 
+  // 画面描画で使う計算値
   const selectableMembers = [UNDECIDED_MEMBER, ...members];
   const undecidedCount = items.filter(item => item.assignee === '未定' && !item.completed).length;
   const previewItems = generateTemplateItems(eventType, peopleCount);
 
+  // ==========================================
+  // 8. 画面の切り替え（roomIdがなければトップ画面へ）
+  // ==========================================
+  if (!roomId) {
+    return <Onboarding colorPalette={COLOR_PALETTE} onEnterRoom={(id) => setRoomId(id)} />;
+  }
+
+  // ==========================================
+  // 9. グループページ（メイン画面）の描画
+  // ==========================================
   return (
     <div style={{ maxWidth: '400px', margin: '0 auto', padding: '20px', fontFamily: 'sans-serif', minHeight: '100vh', position: 'relative' }}>
       
-      {/* ヘッダー */}
+      {/* ヘッダー（タイトル・テンプレ・編集・URL共有） */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', gap: '8px' }}>
         <h1 style={{ fontSize: '20px', margin: 0, borderBottom: '2px solid #333', paddingBottom: '5px', wordBreak: 'break-word' }}>
           {roomTitle}
@@ -448,7 +541,7 @@ function App() {
         ))}
       </div>
 
-      {/* ランダム割り振りボタン */}
+      {/* ランダム割り振りボタン（未定アイテムがある時だけ表示） */}
       {undecidedCount > 0 && members.length > 0 && (
         <button
           onClick={handleRandomAssign}
@@ -496,30 +589,62 @@ function App() {
       )}
 
       {/* アイテム一覧 */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', paddingBottom: '80px' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '18px', paddingBottom: '80px' }}>
         {items.map((item, idx) => {
           const isTarget = isShuffling && item.assignee === '未定' && !item.completed;
           const tempMember = isTarget ? members[(shuffleTick + idx) % members.length] : null;
           const displayColor = tempMember ? tempMember.color : item.color;
           const displayAssignee = tempMember ? tempMember.name : item.assignee;
+          const addedTime = formatAddedTime(item.createdAt);
 
           return (
             <div 
               key={item.id} 
-              onClick={() => toggleComplete(item.id, item.completed)} 
               style={{ 
-                display: 'flex', alignItems: 'center', gap: '15px', paddingBottom: '10px', 
-                borderBottom: '1px solid #eee', cursor: 'pointer', 
-                opacity: item.completed ? 0.5 : 1, transition: 'opacity 0.2s' 
+                display: 'flex', alignItems: 'flex-start', gap: '14px', paddingBottom: '12px', 
+                borderBottom: '1px solid #eee',
+                opacity: item.completed ? 0.55 : 1, transition: 'opacity 0.2s' 
               }}
             >
-              <div style={{ width: '30px', height: '30px', backgroundColor: displayColor, borderRadius: '6px', flexShrink: 0, transition: 'background-color 0.08s' }}></div>
-              <div style={{ flexGrow: 1 }}>
-                <div style={{ fontWeight: 'bold', fontSize: '18px', textDecoration: item.completed ? 'line-through' : 'none' }}>{item.name}</div>
-                <div style={{ fontSize: '12px', color: '#666' }}>担当: {displayAssignee}</div>
-                <div style={{ fontSize: '12px', color: '#666' }}>担当: {displayAssignee}</div>
+              {/* 色付きチェックボックス：タップで完了/未完了を切り替え */}
+              <button
+                type="button"
+                aria-label="完了を切り替え"
+                onClick={(e) => toggleComplete(item.id, item.completed, e)}
+                style={{
+                  width: '32px', height: '32px',
+                  backgroundColor: displayColor,
+                  borderRadius: '8px',
+                  border: item.completed ? '2px solid rgba(0,0,0,0.2)' : '2px solid rgba(0,0,0,0.08)',
+                  flexShrink: 0,
+                  marginTop: '2px',
+                  cursor: 'pointer',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  color: '#fff',
+                  fontSize: '18px',
+                  fontWeight: 'bold',
+                  textShadow: '0 1px 2px rgba(0,0,0,0.35)',
+                  transition: 'transform 0.1s, background-color 0.08s',
+                  padding: 0,
+                }}
+              >
+                {item.completed ? '✓' : ''}
+              </button>
 
-                {/* 【追加】備品(gear)かつ未完了のアイテムにだけ通販リンクを表示 */}
+              {/* 商品名・担当者・追加時刻：タップで編集モーダルを開く */}
+              <div
+                onClick={() => openEditItemModal(item)}
+                style={{ flexGrow: 1, cursor: 'pointer', minWidth: 0 }}
+              >
+                <div style={{ fontWeight: 'bold', fontSize: '17px', textDecoration: item.completed ? 'line-through' : 'none', wordBreak: 'break-word' }}>
+                  {item.name}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: '#666', marginTop: '2px', flexWrap: 'wrap' }}>
+                  <span>担当: {displayAssignee}</span>
+                  {addedTime && <span style={{ color: '#999', fontSize: '11px' }}>・{addedTime}</span>}
+                </div>
+
+                {/* 備品(gear)かつ未完了のアイテムにだけ通販リンクを表示 */}
                 {item.category === 'gear' && !item.completed && (
                   <div style={{ display: 'flex', gap: '6px', marginTop: '6px' }}>
                     <a
@@ -551,6 +676,8 @@ function App() {
                   </div>
                 )}
               </div>
+
+              {/* 削除ボタン */}
               <button 
                 onClick={(e) => deleteItem(item.id, e)} 
                 style={{ background: 'none', border: 'none', fontSize: '18px', color: '#999', cursor: 'pointer', padding: '5px', borderRadius: '50%' }}
@@ -561,13 +688,19 @@ function App() {
           );
         })}
       </div>
-      {/* 【追加】景品表示法（ステマ規制）対応のPR表記 */}
+
+      {/* 景品表示法（ステマ規制）対応のPR表記 */}
       {items.some(item => item.category === 'gear') && (
-        <p style={{ textAlign: 'center', fontSize: '11px', color: '#999', marginTop: '-50px', marginBottom: '80px' }}>
+        <p style={{ textAlign: 'center', fontSize: '11px', color: '#999', marginTop: '-50px', marginBottom: '20px' }}>
           ※商品リンクにはアフィリエイト（PR）が含まれます
         </p>
       )}
-      {/* 追加ボタン（＋） */}
+
+      {/* 【追加】広告枠とフッター */}
+      <AdBanner />
+      <Footer />
+
+      {/* 右下の追加ボタン（＋） */}
       <button 
         onClick={() => setIsModalOpen(true)} 
         style={{ position: 'fixed', bottom: '30px', right: '30px', width: '60px', height: '60px', borderRadius: '30px', backgroundColor: COLOR_PALETTE[0], color: 'white', fontSize: '30px', border: 'none', boxShadow: '0 4px 10px rgba(0,0,0,0.2)', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
@@ -575,13 +708,59 @@ function App() {
         ＋
       </button>
 
-      {/* テンプレートモーダル（AI生成 / イベント別 / マイテンプレ） */}
+      {/* ========================================== */}
+      {/* 10. 各種モーダル（ポップアップ画面）          */}
+      {/* ========================================== */}
+
+      {/* アイテム編集モーダル */}
+      {editingItem && (
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', zIndex: 10 }}>
+          <div style={{ backgroundColor: 'white', padding: '20px', borderRadius: '12px', width: '100%', maxWidth: '350px', boxShadow: '0 4px 20px rgba(0,0,0,0.2)' }}>
+            <h2 style={{ marginTop: 0, fontSize: '18px', marginBottom: '15px' }}>アイテムを編集</h2>
+
+            <label style={{ display: 'block', fontSize: '13px', color: '#666', marginBottom: '6px' }}>商品名</label>
+            <input
+              type="text"
+              value={editItemName}
+              onChange={(e) => setEditItemName(e.target.value)}
+              style={{ width: '100%', padding: '10px', fontSize: '16px', borderRadius: '6px', border: '1px solid #ccc', marginBottom: '20px', boxSizing: 'border-box' }}
+            />
+
+            <h3 style={{ fontSize: '14px', marginBottom: '10px', color: '#666' }}>担当者を変更</h3>
+            <div style={{ display: 'flex', gap: '8px', marginBottom: '25px', flexWrap: 'wrap' }}>
+              {selectableMembers.map((member, index) => (
+                <button
+                  key={`${member.name}-${index}`}
+                  onClick={() => setEditItemMember(member)}
+                  style={{
+                    padding: '8px 12px', borderRadius: '20px', cursor: 'pointer',
+                    border: editItemMember.name === member.name ? `2px solid ${member.color}` : '2px solid transparent',
+                    backgroundColor: editItemMember.name === member.name ? '#fff' : '#f5f5f5',
+                    fontWeight: editItemMember.name === member.name ? 'bold' : 'normal',
+                    display: 'flex', alignItems: 'center', gap: '5px'
+                  }}
+                >
+                  <div style={{ width: '12px', height: '12px', backgroundColor: member.color, borderRadius: '3px' }}></div>
+                  {member.name}
+                </button>
+              ))}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+              <button onClick={() => setEditingItem(null)} style={{ padding: '8px 16px', borderRadius: '6px', border: 'none', backgroundColor: '#eee', cursor: 'pointer' }}>キャンセル</button>
+              <button onClick={handleUpdateItem} style={{ padding: '8px 16px', borderRadius: '6px', border: 'none', backgroundColor: COLOR_PALETTE[0], color: 'white', cursor: 'pointer', fontWeight: 'bold' }}>保存する</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* テンプレートモーダル（AI生成 / 定番イベント / マイテンプレ） */}
       {isTemplateOpen && (
         <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', zIndex: 10 }}>
           <div style={{ backgroundColor: 'white', padding: '20px', borderRadius: '12px', width: '100%', maxWidth: '360px', boxShadow: '0 4px 20px rgba(0,0,0,0.2)', maxHeight: '85vh', overflowY: 'auto' }}>
             <h2 style={{ marginTop: 0, fontSize: '18px', marginBottom: '12px' }}>✨ リストを作成</h2>
 
-            {/* 3つのタブ切り替え */}
+            {/* タブ切り替え */}
             <div style={{ display: 'flex', gap: '4px', marginBottom: '16px', backgroundColor: '#f0f0f0', padding: '4px', borderRadius: '8px' }}>
               <button
                 onClick={() => setTemplateTab('ai')}
@@ -618,6 +797,7 @@ function App() {
               </button>
             </div>
 
+            {/* AI生成タブ */}
             {templateTab === 'ai' && (
               <>
                 <div style={{ fontSize: '12px', color: '#666', marginBottom: '8px' }}>
@@ -689,6 +869,7 @@ function App() {
               </>
             )}
 
+            {/* 定番イベントタブ */}
             {templateTab === 'preset' && (
               <>
                 <div style={{ display: 'flex', gap: '8px', marginBottom: '18px' }}>
@@ -759,6 +940,7 @@ function App() {
               </>
             )}
 
+            {/* マイテンプレートタブ */}
             {templateTab === 'my' && (
               <>
                 <div style={{ padding: '12px', backgroundColor: '#f9f9f9', borderRadius: '8px', marginBottom: '16px' }}>
