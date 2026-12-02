@@ -82,10 +82,14 @@ export function Onboarding({ colorPalette, onEnterRoom }: Props) {
       {/* 1. トップ画面 */}
       {step === 'top' && (
         <div style={{ textAlign: 'center' }}>
-          <div style={{ fontSize: '48px', marginBottom: '12px' }}>🛒</div>
-          <h1 style={{ fontSize: '26px', margin: '0 0 12px', color: '#222' }}>
+          <img
+            src="/logo.jpg"
+            alt="Kagotto!"
+            style={{ width: '240px', maxWidth: '80%', height: 'auto', margin: '0 auto 12px', display: 'block' }}
+          />
+          <p style={{ fontSize: '13px', fontWeight: 'bold', color: '#F07D0D', margin: '0 0 12px', letterSpacing: '0.05em' }}>
             みんなで買い出しリスト
-          </h1>
+          </p>
           <p style={{ fontSize: '14px', color: '#666', lineHeight: 1.7, margin: '0 0 32px' }}>
             登録不要・URLを共有するだけ。<br />
             BBQや旅行、宅飲みの買い出しを<br />

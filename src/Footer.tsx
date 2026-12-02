@@ -43,7 +43,7 @@ export function Footer() {
           </a>
         </div>
         <div style={{ textAlign: 'center', color: '#888', fontSize: '11px' }}>
-          © 2026 みんなで買い出しリスト
+          © 2026 Kagotto
         </div>
       </footer>
 
