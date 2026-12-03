@@ -326,7 +326,7 @@ export function Onboarding({ colorPalette, onEnterRoom }: Props) {
               value={groupName}
               onChange={(e) => setGroupName(e.target.value)}
               placeholder="例：秋のBBQ、忘年会、スノボ旅行"
-              style={{ width: '100%', padding: '12px', fontSize: '15px', borderRadius: '8px', border: '1px solid #ccc', boxSizing: 'border-box' }}
+              style={{ width: '100%', padding: '12px', fontSize: '16px', borderRadius: '8px', border: '1px solid #ccc', boxSizing: 'border-box' }}
             />
           </div>
 
@@ -347,7 +347,7 @@ export function Onboarding({ colorPalette, onEnterRoom }: Props) {
                   }
                 }}
                 placeholder="例：しょう"
-                style={{ flexGrow: 1, padding: '10px 12px', fontSize: '15px', borderRadius: '8px', border: '1px solid #ccc' }}
+                style={{ flexGrow: 1, minWidth: 0, padding: '10px 12px', fontSize: '16px', borderRadius: '8px', border: '1px solid #ccc' }}
               />
               <button
                 type="button"

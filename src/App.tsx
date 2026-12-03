@@ -880,7 +880,7 @@ const handleGenerateAi = async () => {
                     value={aiPrompt}
                     onChange={(e) => setAiPrompt(e.target.value)}
                     placeholder="例：たこパ 6人、スノボ旅行 4人"
-                    style={{ flexGrow: 1, padding: '10px', fontSize: '14px', borderRadius: '8px', border: '1px solid #ccc' }}
+                    style={{ flexGrow: 1, minWidth: 0, padding: '10px', fontSize: '16px', borderRadius: '8px', border: '1px solid #ccc' }}
                   />
                   <button
                     onClick={handleGenerateAi}
@@ -1022,7 +1022,7 @@ const handleGenerateAi = async () => {
                       value={newTemplateName}
                       onChange={(e) => setNewTemplateName(e.target.value)}
                       placeholder="テンプレ名（例：いつものたこパ）"
-                      style={{ flexGrow: 1, padding: '8px', fontSize: '13px', borderRadius: '6px', border: '1px solid #ccc' }}
+                      style={{ flexGrow: 1, minWidth: 0, padding: '8px', fontSize: '16px', borderRadius: '6px', border: '1px solid #ccc' }}
                     />
                     <button
                       onClick={handleSaveCurrentAsTemplate}
@@ -1191,7 +1191,7 @@ const handleGenerateAi = async () => {
                   }
                 }}
                 placeholder="名前を追加（Enterで連続追加）"
-                style={{ flexGrow: 1, padding: '8px 10px', fontSize: '14px', borderRadius: '6px', border: '1px solid #ccc' }} 
+                style={{ flexGrow: 1, minWidth: 0, padding: '8px 10px', fontSize: '16px', borderRadius: '6px', border: '1px solid #ccc' }} 
               />
               <button 
                 type="button"
