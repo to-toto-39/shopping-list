@@ -375,7 +375,7 @@ function App() {
     setIsTemplateOpen(false);
   };
 
-const handleGenerateAi = async () => {
+  const handleGenerateAi = async () => {
     if (!aiPrompt.trim() || isGeneratingAi) return;
 
     // 時間単位の回数制限チェック

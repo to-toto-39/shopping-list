@@ -40,6 +40,7 @@ export function Onboarding({ colorPalette, onEnterRoom }: Props) {
   const [isCreating, setIsCreating] = useState(false);
 
   const [createdRoomId, setCreatedRoomId] = useState('');
+  const [createdTitle, setCreatedTitle] = useState('');
   const [createdUrl, setCreatedUrl] = useState('');
   const [copied, setCopied] = useState(false);
 
@@ -86,6 +87,7 @@ export function Onboarding({ colorPalette, onEnterRoom }: Props) {
       window.history.replaceState(null, '', `${window.location.pathname}?room=${newRoomId}`);
 
       setCreatedRoomId(newRoomId);
+      setCreatedTitle(finalTitle);
       setCreatedUrl(shareUrl);
       setStep('created');
     } finally {
@@ -96,7 +98,13 @@ export function Onboarding({ colorPalette, onEnterRoom }: Props) {
   const handleCopyUrl = () => {
     navigator.clipboard.writeText(createdUrl);
     setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    setTimeout(() => setCopied(false), 3500);
+  };
+
+  const handleShareLine = () => {
+    const text = `「${createdTitle}」の買い出しリストをKagotto!で共有します🛒\n${createdUrl}`;
+    const lineUrl = `https://line.me/R/share?text=${encodeURIComponent(text)}`;
+    window.open(lineUrl, '_blank', 'noopener,noreferrer');
   };
 
   return (
@@ -412,35 +420,17 @@ export function Onboarding({ colorPalette, onEnterRoom }: Props) {
           <h2 style={{ fontSize: '20px', margin: '0 0 8px', color: '#222' }}>
             グループを作成しました！
           </h2>
-          <p style={{ fontSize: '13px', color: '#666', margin: '0 0 24px', lineHeight: 1.6 }}>
-            以下のURLをLINEなどでメンバーに共有して、<br />
-            みんなで買い出しリストを編集しましょう。
+          <p style={{ fontSize: '13px', color: '#666', margin: '0 0 20px', lineHeight: 1.6 }}>
+            LINEグループやインスタのDMでメンバーに共有して、<br />
+            みんなで買い出しリストを編集しましょう！
           </p>
 
-          <div style={{ backgroundColor: '#f7f7f7', padding: '12px', borderRadius: '10px', border: '1px solid #e0e0e0', marginBottom: '16px', wordBreak: 'break-all', fontSize: '12px', color: '#333', textAlign: 'left' }}>
+          <div style={{ backgroundColor: '#f7f7f7', padding: '12px', borderRadius: '10px', border: '1px solid #e0e0e0', marginBottom: '20px', wordBreak: 'break-all', fontSize: '12px', color: '#333', textAlign: 'left' }}>
             {createdUrl}
           </div>
 
           <button
-            onClick={handleCopyUrl}
-            style={{
-              width: '100%',
-              padding: '13px',
-              borderRadius: '10px',
-              border: 'none',
-              backgroundColor: copied ? '#4CAF50' : '#333',
-              color: 'white',
-              fontSize: '14px',
-              fontWeight: 'bold',
-              cursor: 'pointer',
-              marginBottom: '12px',
-              transition: 'background-color 0.2s',
-            }}
-          >
-            {copied ? '✓ URLをコピーしました！' : '🔗 URLをコピーする'}
-          </button>
-
-          <button
+            type="button"
             onClick={() => onEnterRoom(createdRoomId)}
             style={{
               width: '100%',
@@ -452,10 +442,64 @@ export function Onboarding({ colorPalette, onEnterRoom }: Props) {
               fontSize: '16px',
               fontWeight: 'bold',
               cursor: 'pointer',
+              marginBottom: '12px',
               boxShadow: '0 4px 12px rgba(240, 125, 13, 0.3)',
             }}
           >
             グループページに進む →
+          </button>
+
+          <button
+            type="button"
+            onClick={handleCopyUrl}
+            style={{
+              width: '100%',
+              padding: '13px',
+              borderRadius: '10px',
+              border: 'none',
+              backgroundColor: copied ? '#4CAF50' : '#333',
+              color: 'white',
+              fontSize: '14px',
+              fontWeight: 'bold',
+              cursor: 'pointer',
+              marginBottom: '8px',
+              transition: 'background-color 0.2s',
+            }}
+          >
+            {copied ? '✓ コピーしました！' : '🔗 URLをコピーする'}
+          </button>
+
+          <p
+            style={{
+              fontSize: '11px',
+              color: copied ? '#2E7D32' : '#777',
+              fontWeight: copied ? 'bold' : 'normal',
+              margin: '0 0 14px',
+              transition: 'color 0.2s',
+            }}
+          >
+            {copied
+              ? 'LINEやインスタのDMに貼り付けて招待しよう！'
+              : 'インスタのDMやDiscordに貼りたい場合はこちら'}
+          </p>
+
+          <button
+            type="button"
+            onClick={handleShareLine}
+            style={{
+              width: '100%',
+              padding: '14px',
+              borderRadius: '10px',
+              border: 'none',
+              backgroundColor: '#06C755',
+              color: 'white',
+              fontSize: '15px',
+              fontWeight: 'bold',
+              cursor: 'pointer',
+              boxShadow: '0 3px 10px rgba(6, 199, 85, 0.25)',
+            }}
+          >
+            💬 LINEでメンバーに送る
           </button>
         </div>
       )}
