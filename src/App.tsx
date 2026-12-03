@@ -38,6 +38,10 @@ type MyTemplate = {
 // ==========================================
 
 const MY_TEMPLATES_KEY = 'my-shopping-templates';
+const AI_RATE_LIMIT_KEY = 'kagotto-ai-usage-timestamps';
+const AI_COOLDOWN_MS = 15 * 1000;        // 15秒クールダウン
+const AI_HOURLY_LIMIT = 5;               // 1時間あたり5回まで
+const AI_DAILY_LIMIT = 10;               // 24時間あたり10回まで
 
 // 16色のカラーパレット（大人数でも見分けやすい配色）
 const COLOR_PALETTE = [
@@ -371,8 +375,42 @@ function App() {
     setIsTemplateOpen(false);
   };
 
-  const handleGenerateAi = async () => {
+const handleGenerateAi = async () => {
     if (!aiPrompt.trim() || isGeneratingAi) return;
+
+    // 時間単位の回数制限チェック
+    const now = Date.now();
+    const oneHourAgo = now - 60 * 60 * 1000;
+    const oneDayAgo = now - 24 * 60 * 60 * 1000;
+
+    let timestamps: number[] = [];
+    try {
+      const saved = localStorage.getItem(AI_RATE_LIMIT_KEY);
+      if (saved) {
+        timestamps = (JSON.parse(saved) as number[]).filter(t => t > oneDayAgo);
+      }
+    } catch {
+      timestamps = [];
+    }
+
+    const lastUsed = timestamps[timestamps.length - 1];
+    if (lastUsed && now - lastUsed < AI_COOLDOWN_MS) {
+      const waitSec = Math.ceil((AI_COOLDOWN_MS - (now - lastUsed)) / 1000);
+      setAiError(`少し時間をおいてからお試しください（あと${waitSec}秒）`);
+      return;
+    }
+
+    const hourlyCount = timestamps.filter(t => t > oneHourAgo).length;
+    if (hourlyCount >= AI_HOURLY_LIMIT) {
+      setAiError(`AI生成は1時間に${AI_HOURLY_LIMIT}回までです。少し時間をおいてお試しください。`);
+      return;
+    }
+
+    if (timestamps.length >= AI_DAILY_LIMIT) {
+      setAiError(`本日のAI生成上限（${AI_DAILY_LIMIT}回）に達しました。明日またお試しください。`);
+      return;
+    }
+
     setIsGeneratingAi(true);
     setAiError('');
     setAiGeneratedItems([]);
@@ -389,6 +427,9 @@ function App() {
         throw new Error(data.error || '生成に失敗しました');
       }
       if (Array.isArray(data.items) && data.items.length > 0) {
+        // 生成に成功したときだけ回数をカウント
+        const updated = [...timestamps, now];
+        localStorage.setItem(AI_RATE_LIMIT_KEY, JSON.stringify(updated));
         setAiGeneratedItems(data.items);
       } else {
         setAiError('アイテムを生成できませんでした。もう少し具体的に入力してみてください。');
