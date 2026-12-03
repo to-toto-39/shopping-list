@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { doc, setDoc } from 'firebase/firestore';
 import { db } from './firebase';
+import { Footer } from './Footer';
 
 type Member = {
   name: string;
@@ -12,6 +13,25 @@ type Props = {
   onEnterRoom: (roomId: string) => void;
 };
 
+const FAQ_ITEMS = [
+  {
+    q: '本当に無料で使えますか？アプリのダウンロードは必要ですか？',
+    a: 'はい、すべて無料・登録不要で使えます。ブラウザだけで動くため、アプリのダウンロードやアカウント作成は一切不要です。',
+  },
+  {
+    q: '何人まで参加できますか？',
+    a: '人数の上限はありません。16色のカラーパレットに対応しているため、サークルやゼミなどの大人数イベントでも担当者が一目で分かります。',
+  },
+  {
+    q: 'URLを知っている人以外にもリストは見られますか？',
+    a: 'いいえ、発行された専用URLを知っているメンバーだけがアクセスできます。ただし、個人情報やパスワードなどの機密情報は入力しないようご注意ください。',
+  },
+  {
+    q: 'AI自動生成はどんなイベントに対応していますか？',
+    a: 'BBQやキャンプ、鍋パ、スノボ旅行、宅飲みなど、イベント名と人数を自由に入力するだけで必要な買い出しリストを自動提案します。',
+  },
+];
+
 export function Onboarding({ colorPalette, onEnterRoom }: Props) {
   const [step, setStep] = useState<'top' | 'create' | 'created'>('top');
   const [groupName, setGroupName] = useState('');
@@ -22,6 +42,9 @@ export function Onboarding({ colorPalette, onEnterRoom }: Props) {
   const [createdRoomId, setCreatedRoomId] = useState('');
   const [createdUrl, setCreatedUrl] = useState('');
   const [copied, setCopied] = useState(false);
+
+  // FAQアコーディオンの開閉状態
+  const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(null);
 
   // メンバーを追加
   const handleAddMember = () => {
@@ -77,48 +100,207 @@ export function Onboarding({ colorPalette, onEnterRoom }: Props) {
   };
 
   return (
-    <div style={{ maxWidth: '400px', margin: '0 auto', padding: '24px 20px', fontFamily: 'sans-serif', minHeight: '100vh', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
-      
-      {/* 1. トップ画面 */}
+    <div
+      style={{
+        maxWidth: '400px',
+        margin: '0 auto',
+        padding: step === 'top' ? '40px 20px 20px' : '24px 20px',
+        fontFamily: 'sans-serif',
+        minHeight: '100vh',
+        boxSizing: 'border-box',
+        display: 'flex',
+        flexDirection: 'column',
+        justifyContent: step === 'top' ? 'flex-start' : 'center',
+      }}
+    >
+      {/* 1. トップ画面（LP） */}
       {step === 'top' && (
-        <div style={{ textAlign: 'center' }}>
-          <img
-            src="/logo.jpg"
-            alt="Kagotto!"
-            style={{ width: '240px', maxWidth: '80%', height: 'auto', margin: '0 auto 12px', display: 'block' }}
-          />
-          <p style={{ fontSize: '13px', fontWeight: 'bold', color: '#F07D0D', margin: '0 0 12px', letterSpacing: '0.05em' }}>
-            みんなで買い出しリスト
-          </p>
-          <p style={{ fontSize: '14px', color: '#666', lineHeight: 1.7, margin: '0 0 32px' }}>
-            登録不要・URLを共有するだけ。<br />
-            BBQや旅行、宅飲みの買い出しを<br />
-            AI提案＆リアルタイム同期でサクッと分担！
-          </p>
+        <div>
+          {/* ファーストビュー */}
+          <div style={{ textAlign: 'center' }}>
+            <img
+              src="/logo.jpg"
+              alt="Kagotto!"
+              style={{ width: '240px', maxWidth: '80%', height: 'auto', margin: '0 auto 12px', display: 'block' }}
+            />
+            <p style={{ fontSize: '13px', fontWeight: 'bold', color: '#F07D0D', margin: '0 0 12px', letterSpacing: '0.05em' }}>
+              みんなで買い出しリスト
+            </p>
+            <p style={{ fontSize: '14px', color: '#666', lineHeight: 1.7, margin: '0 0 28px' }}>
+              登録不要・URLを共有するだけ。<br />
+              BBQや旅行、宅飲みの買い出しを<br />
+              AI提案＆リアルタイム同期でサクッと分担！
+            </p>
 
-          <button
-            onClick={() => setStep('create')}
-            style={{
-              width: '100%',
-              padding: '16px',
-              borderRadius: '30px',
-              border: 'none',
-              backgroundColor: colorPalette[0],
-              color: 'white',
-              fontSize: '16px',
-              fontWeight: 'bold',
-              cursor: 'pointer',
-              boxShadow: '0 4px 12px rgba(240, 125, 13, 0.35)',
-            }}
-          >
-            グループを作成してはじめる
-          </button>
+            <button
+              onClick={() => setStep('create')}
+              style={{
+                width: '100%',
+                padding: '16px',
+                borderRadius: '30px',
+                border: 'none',
+                backgroundColor: colorPalette[0],
+                color: 'white',
+                fontSize: '16px',
+                fontWeight: 'bold',
+                cursor: 'pointer',
+                boxShadow: '0 4px 12px rgba(240, 125, 13, 0.35)',
+              }}
+            >
+              グループを作成してはじめる
+            </button>
 
-          <div style={{ marginTop: '36px', display: 'flex', flexDirection: 'column', gap: '10px', textAlign: 'left', backgroundColor: '#fafafa', padding: '16px', borderRadius: '12px', border: '1px solid #eee', fontSize: '13px', color: '#555' }}>
-            <div>✨ <strong>AI自動生成</strong>：イベント名から買うものを一括提案</div>
-            <div>🎲 <strong>ランダム割り振り</strong>：未定の買い出しを公平に担当決め</div>
-            <div>🔗 <strong>URL共有のみ</strong>：アプリDL・ログインは一切不要</div>
+            <div style={{ marginTop: '32px', display: 'flex', flexDirection: 'column', gap: '10px', textAlign: 'left', backgroundColor: '#fafafa', padding: '16px', borderRadius: '12px', border: '1px solid #eee', fontSize: '13px', color: '#555' }}>
+              <div>✨ <strong>AI自動生成</strong>：イベント名から買うものを一括提案</div>
+              <div>🎲 <strong>ランダム割り振り</strong>：未定の買い出しを公平に担当決め</div>
+              <div>🔗 <strong>URL共有のみ</strong>：アプリDL・ログインは一切不要</div>
+            </div>
           </div>
+
+          {/* 使い方 3ステップ */}
+          <section style={{ marginTop: '48px' }}>
+            <h2 style={{ fontSize: '18px', textAlign: 'center', margin: '0 0 20px', color: '#222' }}>
+              かんたん3ステップ
+            </h2>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              {[
+                {
+                  num: '1',
+                  title: 'グループを作ってURLをシェア',
+                  desc: 'イベント名とメンバーを入れてURLを発行。LINEグループに貼るだけで全員が参加できます。',
+                },
+                {
+                  num: '2',
+                  title: '買うものをAI提案・手入力で追加',
+                  desc: '「たこパ 6人」のように入れるだけでAIがリストを自動作成。個数指定の手入力もOK。',
+                },
+                {
+                  num: '3',
+                  title: '担当を決めてリアルタイムチェック',
+                  desc: '色分けで担当が一目瞭然。買い終わったものをタップすると全員の画面に即座に反映されます。',
+                },
+              ].map((item) => (
+                <div
+                  key={item.num}
+                  style={{
+                    display: 'flex',
+                    gap: '12px',
+                    alignItems: 'flex-start',
+                    padding: '14px',
+                    backgroundColor: '#fff',
+                    borderRadius: '12px',
+                    border: '1px solid #eee',
+                    boxShadow: '0 2px 6px rgba(0,0,0,0.03)',
+                  }}
+                >
+                  <div
+                    style={{
+                      width: '28px',
+                      height: '28px',
+                      borderRadius: '50%',
+                      backgroundColor: '#FFF3E0',
+                      color: '#E65100',
+                      fontWeight: 'bold',
+                      fontSize: '14px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {item.num}
+                  </div>
+                  <div>
+                    <div style={{ fontWeight: 'bold', fontSize: '14px', color: '#222', marginBottom: '4px' }}>
+                      {item.title}
+                    </div>
+                    <div style={{ fontSize: '12px', color: '#666', lineHeight: 1.6 }}>
+                      {item.desc}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* よくある質問（FAQ） */}
+          <section style={{ marginTop: '48px' }}>
+            <h2 style={{ fontSize: '18px', textAlign: 'center', margin: '0 0 18px', color: '#222' }}>
+              よくある質問
+            </h2>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {FAQ_ITEMS.map((faq, idx) => {
+                const isOpen = openFaqIndex === idx;
+                return (
+                  <div
+                    key={idx}
+                    style={{
+                      border: '1px solid #eee',
+                      borderRadius: '10px',
+                      backgroundColor: '#fff',
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setOpenFaqIndex(isOpen ? null : idx)}
+                      style={{
+                        width: '100%',
+                        padding: '14px',
+                        background: 'none',
+                        border: 'none',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '10px',
+                        textAlign: 'left',
+                        cursor: 'pointer',
+                        fontSize: '13px',
+                        fontWeight: 'bold',
+                        color: '#222',
+                      }}
+                    >
+                      <span>Q. {faq.q}</span>
+                      <span style={{ color: '#999', fontSize: '14px', flexShrink: 0 }}>
+                        {isOpen ? '−' : '＋'}
+                      </span>
+                    </button>
+                    {isOpen && (
+                      <div style={{ padding: '0 14px 14px', fontSize: '12px', color: '#555', lineHeight: 1.7, borderTop: '1px solid #f5f5f5', paddingTop: '10px' }}>
+                        {faq.a}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 下部CTA */}
+          <div style={{ marginTop: '40px', textAlign: 'center' }}>
+            <button
+              onClick={() => {
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+                setStep('create');
+              }}
+              style={{
+                width: '100%',
+                padding: '15px',
+                borderRadius: '30px',
+                border: 'none',
+                backgroundColor: colorPalette[0],
+                color: 'white',
+                fontSize: '15px',
+                fontWeight: 'bold',
+                cursor: 'pointer',
+                boxShadow: '0 4px 12px rgba(240, 125, 13, 0.3)',
+              }}
+            >
+              さっそくグループを作成する →
+            </button>
+          </div>
+
+          <Footer />
         </div>
       )}
 
