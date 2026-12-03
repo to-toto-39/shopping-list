@@ -14,6 +14,7 @@ import { Footer } from './Footer';
 type Item = {
   id: string;
   name: string;
+  quantity?: number; // 個数（任意）
   assignee: string; // 担当者名
   color: string;    // 担当者の色
   completed: boolean;
@@ -98,12 +99,14 @@ function App() {
   // アイテム追加モーダル用
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [inputText, setInputText] = useState('');
+  const [inputQuantity, setInputQuantity] = useState<string>('');
   const [selectedMember, setSelectedMember] = useState<Member>(UNDECIDED_MEMBER);
   const [copied, setCopied] = useState(false);
 
   // アイテム編集モーダル用（商品名タップで開く）
   const [editingItem, setEditingItem] = useState<Item | null>(null);
   const [editItemName, setEditItemName] = useState('');
+  const [editItemQuantity, setEditItemQuantity] = useState<number>(0);
   const [editItemMember, setEditItemMember] = useState<Member>(UNDECIDED_MEMBER);
 
   // 部屋設定モーダル用
@@ -167,6 +170,7 @@ function App() {
         return {
           id: doc.id,
           name: data.name,
+          quantity: typeof data.quantity === 'number' ? data.quantity : undefined,
           assignee: data.assignee,
           color: data.color,
           completed: data.completed,
@@ -186,15 +190,18 @@ function App() {
 
   const handleSave = async () => {
     if (!inputText.trim() || !roomId) return;
+    const parsedQty = parseInt(inputQuantity, 10);
     const itemsCollection = collection(db, 'rooms', roomId, 'items');
     await addDoc(itemsCollection, {
       name: inputText.trim(),
+      quantity: !isNaN(parsedQty) && parsedQty > 0 ? parsedQty : null,
       assignee: selectedMember.name,
       color: selectedMember.color,
       completed: false,
       createdAt: Date.now()
     });
     setInputText('');
+    setInputQuantity('');
     setSelectedMember(UNDECIDED_MEMBER);
     setIsModalOpen(false);
   };
@@ -202,6 +209,7 @@ function App() {
   const openEditItemModal = (item: Item) => {
     setEditingItem(item);
     setEditItemName(item.name);
+    setEditItemQuantity(item.quantity || 0);
     const matched = [UNDECIDED_MEMBER, ...members].find(m => m.name === item.assignee);
     setEditItemMember(matched || { name: item.assignee, color: item.color });
   };
@@ -211,6 +219,7 @@ function App() {
     const itemRef = doc(db, 'rooms', roomId, 'items', editingItem.id);
     await updateDoc(itemRef, {
       name: editItemName.trim(),
+      quantity: editItemQuantity > 0 ? editItemQuantity : null,
       assignee: editItemMember.name,
       color: editItemMember.color,
     });
@@ -622,13 +631,24 @@ function App() {
                 {item.completed ? '✓' : ''}
               </button>
 
-              {/* 商品名・担当者・追加時刻：タップで編集モーダルを開く */}
+              {/* 商品名・個数・担当者・追加時刻：タップで編集モーダルを開く */}
               <div
                 onClick={() => openEditItemModal(item)}
                 style={{ flexGrow: 1, cursor: 'pointer', minWidth: 0 }}
               >
-                <div style={{ fontWeight: 'bold', fontSize: '17px', textDecoration: item.completed ? 'line-through' : 'none', wordBreak: 'break-word' }}>
-                  {item.name}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <span style={{ fontWeight: 'bold', fontSize: '17px', textDecoration: item.completed ? 'line-through' : 'none', wordBreak: 'break-word' }}>
+                    {item.name}
+                  </span>
+                  {item.quantity && item.quantity > 0 && (
+                    <span style={{
+                      fontSize: '12px', fontWeight: 'bold', color: '#E65100',
+                      backgroundColor: '#FFF3E0', padding: '2px 7px', borderRadius: '10px',
+                      textDecoration: item.completed ? 'line-through' : 'none',
+                    }}>
+                      ×{item.quantity}
+                    </span>
+                  )}
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: '#666', marginTop: '2px', flexWrap: 'wrap' }}>
                   <span>担当: {displayAssignee}</span>
@@ -714,8 +734,29 @@ function App() {
               type="text"
               value={editItemName}
               onChange={(e) => setEditItemName(e.target.value)}
-              style={{ width: '100%', padding: '10px', fontSize: '16px', borderRadius: '6px', border: '1px solid #ccc', marginBottom: '20px', boxSizing: 'border-box' }}
+              style={{ width: '100%', padding: '10px', fontSize: '16px', borderRadius: '6px', border: '1px solid #ccc', marginBottom: '16px', boxSizing: 'border-box' }}
             />
+
+            <label style={{ display: 'block', fontSize: '13px', color: '#666', marginBottom: '6px' }}>個数（0で非表示）</label>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '20px' }}>
+              <button
+                type="button"
+                onClick={() => setEditItemQuantity(Math.max(0, editItemQuantity - 1))}
+                style={{ width: '36px', height: '36px', borderRadius: '50%', border: '1px solid #ccc', backgroundColor: '#fff', fontSize: '18px', cursor: 'pointer' }}
+              >
+                −
+              </button>
+              <span style={{ fontSize: '18px', fontWeight: 'bold', minWidth: '48px', textAlign: 'center', color: editItemQuantity > 0 ? '#222' : '#999' }}>
+                {editItemQuantity > 0 ? `×${editItemQuantity}` : 'なし'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setEditItemQuantity(editItemQuantity + 1)}
+                style={{ width: '36px', height: '36px', borderRadius: '50%', border: '1px solid #ccc', backgroundColor: '#fff', fontSize: '18px', cursor: 'pointer' }}
+              >
+                ＋
+              </button>
+            </div>
 
             <h3 style={{ fontSize: '14px', marginBottom: '10px', color: '#666' }}>担当者を変更</h3>
             <div style={{ display: 'flex', gap: '8px', marginBottom: '25px', flexWrap: 'wrap' }}>
@@ -1006,13 +1047,24 @@ function App() {
           <div style={{ backgroundColor: 'white', padding: '20px', borderRadius: '12px', width: '100%', maxWidth: '350px', boxShadow: '0 4px 20px rgba(0,0,0,0.2)' }}>
             <h2 style={{ marginTop: 0, fontSize: '18px', marginBottom: '15px' }}>買うものを追加</h2>
             
-            <input 
-              type="text" 
-              placeholder="例：焼きそば 3玉" 
-              value={inputText} 
-              onChange={(e) => setInputText(e.target.value)} 
-              style={{ width: '100%', padding: '10px', fontSize: '16px', borderRadius: '6px', border: '1px solid #ccc', marginBottom: '20px', boxSizing: 'border-box' }} 
-            />
+            <div style={{ display: 'flex', gap: '8px', marginBottom: '20px' }}>
+              <input 
+                type="text" 
+                placeholder="商品名（例：焼きそば）" 
+                value={inputText} 
+                onChange={(e) => setInputText(e.target.value)} 
+                style={{ flexGrow: 1, minWidth: 0, padding: '10px', fontSize: '16px', borderRadius: '6px', border: '1px solid #ccc', boxSizing: 'border-box' }} 
+              />
+              <input
+                type="number"
+                min="1"
+                inputMode="numeric"
+                placeholder="個数"
+                value={inputQuantity}
+                onChange={(e) => setInputQuantity(e.target.value)}
+                style={{ width: '76px', flexShrink: 0, padding: '10px', fontSize: '16px', borderRadius: '6px', border: '1px solid #ccc', boxSizing: 'border-box', textAlign: 'center' }}
+              />
+            </div>
             
             <h3 style={{ fontSize: '14px', marginBottom: '10px', color: '#666' }}>担当者を選択</h3>
             <div style={{ display: 'flex', gap: '8px', marginBottom: '25px', flexWrap: 'wrap' }}>

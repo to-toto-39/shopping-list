@@ -2,6 +2,8 @@ import { useState } from 'react';
 
 type LegalModalType = 'privacy' | 'terms' | null;
 
+const FEEDBACK_FORM_URL = 'https://forms.gle/P14bUDuM9Tbuf8XKA';
+
 export function Footer() {
   const [modalType, setModalType] = useState<LegalModalType>(null);
 
@@ -20,6 +22,28 @@ export function Footer() {
           fontSize: '12px',
         }}
       >
+        {/* フィードバックボタン */}
+        <div style={{ textAlign: 'center', marginBottom: '20px' }}>
+          <a
+            href={FEEDBACK_FORM_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            style={{
+              display: 'inline-block',
+              padding: '8px 18px',
+              borderRadius: '20px',
+              border: '1px solid rgba(255,255,255,0.25)',
+              backgroundColor: 'rgba(255,255,255,0.08)',
+              color: '#fff',
+              textDecoration: 'none',
+              fontSize: '12px',
+              fontWeight: 'bold',
+            }}
+          >
+            💬 ご意見・バグ報告はこちら
+          </a>
+        </div>
+
         <div style={{ display: 'flex', justifyContent: 'center', gap: '20px', flexWrap: 'wrap', marginBottom: '16px' }}>
           <button
             type="button"
