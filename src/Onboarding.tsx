@@ -346,7 +346,7 @@ export function Onboarding({ colorPalette, onEnterRoom }: Props) {
                     handleAddMember();
                   }
                 }}
-                placeholder="例：ゆうき"
+                placeholder="例：しょう"
                 style={{ flexGrow: 1, padding: '10px 12px', fontSize: '15px', borderRadius: '8px', border: '1px solid #ccc' }}
               />
               <button
