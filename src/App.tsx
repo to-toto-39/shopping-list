@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, setDoc, writeBatch } from 'firebase/firestore';
 import { db } from './firebase';
 import { EVENT_OPTIONS, generateTemplateItems, type EventType, type TemplateItem } from './templates';
-import { getAmazonSearchUrl, getRakutenSearchUrl } from './affiliate';
+import { getAmazonSearchUrl, getRakutenSearchUrl, shouldShowAffiliateLinks } from './affiliate';
 import { Onboarding } from './Onboarding';
 import { AdBanner } from './AdBanner';
 import { Footer } from './Footer';
@@ -955,8 +955,8 @@ function App() {
                   {addedTime && <span style={{ color: '#999', fontSize: '11px' }}>・{addedTime}</span>}
                 </div>
 
-                {/* 備品(gear)かつ未完了のアイテムにだけ通販リンクを表示 */}
-                {item.category === 'gear' && !item.completed && (
+                {/* 生鮮食品以外の未完了アイテムに通販リンクを表示 */}
+{!item.completed && shouldShowAffiliateLinks(item.name, item.category) && (
                   <div style={{ display: 'flex', gap: '6px', marginTop: '6px' }}>
                     <a
                       href={getAmazonSearchUrl(item.name)}
@@ -1025,7 +1025,7 @@ function App() {
       {/* 下部余白確保 */}
       <div style={{ paddingBottom: '56px' }}>
         {/* 景品表示法（ステマ規制）対応のPR表記 */}
-        {items.some(item => item.category === 'gear') && (
+{items.some(item => !item.completed && shouldShowAffiliateLinks(item.name, item.category)) && (
           <p style={{ textAlign: 'center', fontSize: '11px', color: '#999', marginTop: '0', marginBottom: '16px' }}>
             ※商品リンクにはアフィリエイト（PR）が含まれます
           </p>
