@@ -15,14 +15,15 @@ type Item = {
   id: string;
   name: string;
   quantity?: number; // 個数（任意）
-  assignee: string; // 担当者名
-  color: string;    // 担当者の色
+  assignee: string;  // 担当者名
+  color: string;     // 担当者の色
   completed: boolean;
   createdAt?: number;
   category?: 'food' | 'gear'; // 飲食物か備品か（アフィリエイト表示の判定に使用）
 };
 
 type Member = {
+  id: string; // 画面内での識別用ID（Firestoreには保存しない）
   name: string;
   color: string;
 };
@@ -38,10 +39,23 @@ type MyTemplate = {
 // ==========================================
 
 const MY_TEMPLATES_KEY = 'my-shopping-templates';
+const PURCHASE_HISTORY_KEY = 'kagotto-purchase-history';
 const AI_RATE_LIMIT_KEY = 'kagotto-ai-usage-timestamps';
 const AI_COOLDOWN_MS = 15 * 1000;        // 15秒クールダウン
 const AI_HOURLY_LIMIT = 5;               // 1時間あたり5回まで
 const AI_DAILY_LIMIT = 10;               // 24時間あたり10回まで
+
+// よく買う日用品・食材（ワンタップ追加用）
+const STAPLE_ITEMS: string[] = [
+  '牛乳',
+  '卵',
+  'ティッシュ',
+  '洗剤',
+  'パン',
+  'お米',
+  'ゴミ袋',
+  '水・お茶',
+];
 
 // 16色のカラーパレット（大人数でも見分けやすい配色）
 const COLOR_PALETTE = [
@@ -63,13 +77,17 @@ const COLOR_PALETTE = [
   '#B2BEC3', // グレー
 ];
 
-const UNDECIDED_MEMBER: Member = { name: '未定', color: '#E0E0E0' };
+const UNDECIDED_MEMBER: Member = { id: 'undecided', name: '未定', color: '#E0E0E0' };
 
 const DEFAULT_MEMBERS: Member[] = [
-  { name: 'Aさん', color: COLOR_PALETTE[0] },
-  { name: 'Bさん', color: COLOR_PALETTE[1] },
-  { name: 'Cさん', color: COLOR_PALETTE[2] },
+  { id: 'default-0', name: 'Aさん', color: COLOR_PALETTE[0] },
+  { id: 'default-1', name: 'Bさん', color: COLOR_PALETTE[1] },
+  { id: 'default-2', name: 'Cさん', color: COLOR_PALETTE[2] },
 ];
+
+const generateMemberId = (): string => {
+  return `m-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+};
 
 // URLの「?room=xxxx」から部屋IDを取得する（なければ null を返す）
 const getInitialRoomId = (): string | null => {
@@ -100,12 +118,26 @@ function App() {
   const [members, setMembers] = useState<Member[]>(DEFAULT_MEMBERS);
   const [items, setItems] = useState<Item[]>([]);
 
+  // 担当者絞り込みフィルター（null = 全員表示、string = member.id）
+  const [filterMemberId, setFilterMemberId] = useState<string | null>(null);
+
   // アイテム追加モーダル用
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [inputText, setInputText] = useState('');
   const [inputQuantity, setInputQuantity] = useState<string>('');
   const [selectedMember, setSelectedMember] = useState<Member>(UNDECIDED_MEMBER);
+  const [quickAddedNotice, setQuickAddedNotice] = useState<string>('');
   const [copied, setCopied] = useState(false);
+
+  // 過去の買い物履歴（localStorageに保存）
+  const [purchaseHistory, setPurchaseHistory] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem(PURCHASE_HISTORY_KEY);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
 
   // アイテム編集モーダル用（商品名タップで開く）
   const [editingItem, setEditingItem] = useState<Item | null>(null);
@@ -123,7 +155,7 @@ function App() {
   const [isShuffling, setIsShuffling] = useState(false);
   const [shuffleTick, setShuffleTick] = useState(0);
 
-  // テンプレートモーダル用
+  // AI提案・テンプレートモーダル用
   const [isTemplateOpen, setIsTemplateOpen] = useState(false);
   const [templateTab, setTemplateTab] = useState<'ai' | 'preset' | 'my'>('ai');
   const [eventType, setEventType] = useState<EventType>('bbq');
@@ -159,7 +191,14 @@ function App() {
       if (snapshot.exists()) {
         const data = snapshot.data();
         if (data.title) setRoomTitle(data.title);
-        if (data.members) setMembers(data.members);
+        if (Array.isArray(data.members)) {
+          const normalizedMembers: Member[] = data.members.map((m: { name: string; color: string }, idx: number) => ({
+            id: `member-${idx}`,
+            name: m.name,
+            color: m.color,
+          }));
+          setMembers(normalizedMembers);
+        }
       }
     });
     return () => unsubscribe();
@@ -188,34 +227,121 @@ function App() {
     return () => unsubscribe();
   }, [roomId]);
 
+  // アイテムが特定のメンバーに割り当てられているか判定（同名メンバーも色で区別）
+  const isItemAssignedToMember = (item: Item, member: Member): boolean => {
+    if (member.id === UNDECIDED_MEMBER.id) {
+      return item.assignee === UNDECIDED_MEMBER.name;
+    }
+    if (item.assignee !== member.name) return false;
+    const sameNameMembers = members.filter(m => m.name === member.name);
+    if (sameNameMembers.length <= 1) return true;
+    const colorMatched = sameNameMembers.find(m => m.color === item.color);
+    if (colorMatched) {
+      return colorMatched.id === member.id;
+    }
+    return sameNameMembers[0].id === member.id;
+  };
+
   // ------------------------------------------
-  // 5. アイテムの追加・編集・完了・削除処理
+  // 5. 履歴保存 & アイテムの追加・編集・完了・削除処理
   // ------------------------------------------
+
+  const recordToHistory = (names: string[]) => {
+    const cleaned = names.map(n => n.trim()).filter(Boolean);
+    if (cleaned.length === 0) return;
+    setPurchaseHistory(prev => {
+      const merged = [...cleaned, ...prev.filter(item => !cleaned.includes(item))].slice(0, 24);
+      try {
+        localStorage.setItem(PURCHASE_HISTORY_KEY, JSON.stringify(merged));
+      } catch {
+        // ignore storage quota errors
+      }
+      return merged;
+    });
+  };
+
+  const handleClearHistory = () => {
+    if (!window.confirm('過去の買い物履歴をすべて消去しますか？')) return;
+    setPurchaseHistory([]);
+    try {
+      localStorage.removeItem(PURCHASE_HISTORY_KEY);
+    } catch {
+      // ignore
+    }
+  };
+
+  const openAddModal = () => {
+    if (filterMemberId) {
+      const matched = [UNDECIDED_MEMBER, ...members].find(m => m.id === filterMemberId);
+      setSelectedMember(matched || UNDECIDED_MEMBER);
+    } else {
+      setSelectedMember(UNDECIDED_MEMBER);
+    }
+    setQuickAddedNotice('');
+    setIsModalOpen(true);
+  };
 
   const handleSave = async () => {
     if (!inputText.trim() || !roomId) return;
+    const trimmedName = inputText.trim();
     const parsedQty = parseInt(inputQuantity, 10);
-    const itemsCollection = collection(db, 'rooms', roomId, 'items');
-    await addDoc(itemsCollection, {
-      name: inputText.trim(),
-      quantity: !isNaN(parsedQty) && parsedQty > 0 ? parsedQty : null,
-      assignee: selectedMember.name,
-      color: selectedMember.color,
-      completed: false,
-      createdAt: Date.now()
-    });
-    setInputText('');
-    setInputQuantity('');
-    setSelectedMember(UNDECIDED_MEMBER);
-    setIsModalOpen(false);
+    try {
+      const itemsCollection = collection(db, 'rooms', roomId, 'items');
+      await addDoc(itemsCollection, {
+        name: trimmedName,
+        quantity: !isNaN(parsedQty) && parsedQty > 0 ? parsedQty : null,
+        assignee: selectedMember.name,
+        color: selectedMember.color,
+        completed: false,
+        createdAt: Date.now()
+      });
+      recordToHistory([trimmedName]);
+      setInputText('');
+      setInputQuantity('');
+      setIsModalOpen(false);
+    } catch (err) {
+      console.error('アイテム追加エラー:', err);
+      alert('アイテムの追加に失敗しました。通信状況や設定を確認してください。');
+    }
+  };
+
+  // 履歴やよく買う日用品・食材からワンタップで即追加
+  const handleQuickAddItem = async (itemName: string) => {
+    if (!roomId || !itemName.trim()) return;
+    const trimmedName = itemName.trim();
+    try {
+      const itemsCollection = collection(db, 'rooms', roomId, 'items');
+      await addDoc(itemsCollection, {
+        name: trimmedName,
+        quantity: null,
+        assignee: selectedMember.name,
+        color: selectedMember.color,
+        completed: false,
+        createdAt: Date.now()
+      });
+      recordToHistory([trimmedName]);
+      setQuickAddedNotice(`「${trimmedName}」を追加しました！`);
+      setTimeout(() => {
+        setQuickAddedNotice(prev => (prev === `「${trimmedName}」を追加しました！` ? '' : prev));
+      }, 1800);
+    } catch (err) {
+      console.error('ワンタップ追加エラー:', err);
+      alert('アイテムの追加に失敗しました。');
+    }
   };
 
   const openEditItemModal = (item: Item) => {
     setEditingItem(item);
     setEditItemName(item.name);
     setEditItemQuantity(item.quantity || 0);
-    const matched = [UNDECIDED_MEMBER, ...members].find(m => m.name === item.assignee);
-    setEditItemMember(matched || { name: item.assignee, color: item.color });
+    const matched = [UNDECIDED_MEMBER, ...members].find(m => isItemAssignedToMember(item, m));
+    setEditItemMember(
+      matched || {
+        id: `legacy-${item.assignee}-${item.color}`,
+        name: item.assignee,
+        color: item.color,
+      }
+    );
   };
 
   const handleUpdateItem = async () => {
@@ -227,14 +353,19 @@ function App() {
       assignee: editItemMember.name,
       color: editItemMember.color,
     });
+    recordToHistory([editItemName.trim()]);
     setEditingItem(null);
   };
 
-  const toggleComplete = async (id: string, currentCompleted: boolean, e: React.MouseEvent) => {
+  const toggleComplete = async (item: Item, e: React.MouseEvent) => {
     e.stopPropagation();
     if (!roomId) return;
-    const itemRef = doc(db, 'rooms', roomId, 'items', id);
-    await updateDoc(itemRef, { completed: !currentCompleted });
+    const nextCompleted = !item.completed;
+    const itemRef = doc(db, 'rooms', roomId, 'items', item.id);
+    await updateDoc(itemRef, { completed: nextCompleted });
+    if (nextCompleted) {
+      recordToHistory([item.name]);
+    }
   };
 
   const deleteItem = async (id: string, e: React.MouseEvent) => {
@@ -244,6 +375,23 @@ function App() {
       const itemRef = doc(db, 'rooms', roomId, 'items', id);
       await deleteDoc(itemRef);
     }
+  };
+
+  // 完了済みアイテムを一括削除
+  const handleDeleteCompleted = async () => {
+    if (!roomId) return;
+    const completedItems = items.filter(item => item.completed);
+    if (completedItems.length === 0) return;
+    if (!window.confirm(`完了済みの${completedItems.length}件を一括削除しますか？\n（※削除した商品も「＋」の履歴からワンタップで再追加できます）`)) {
+      return;
+    }
+    recordToHistory(completedItems.map(i => i.name));
+    const batch = writeBatch(db);
+    completedItems.forEach(item => {
+      const itemRef = doc(db, 'rooms', roomId, 'items', item.id);
+      batch.delete(itemRef);
+    });
+    await batch.commit();
   };
 
   // ------------------------------------------
@@ -258,7 +406,7 @@ function App() {
 
   const openSettings = () => {
     setEditTitle(roomTitle);
-    setEditMembers([...members]);
+    setEditMembers(members.map(m => ({ ...m })));
     setNewMemberName('');
     setIsSettingsOpen(true);
   };
@@ -266,19 +414,20 @@ function App() {
   const handleAddMember = () => {
     const trimmed = newMemberName.trim();
     if (!trimmed) return;
-    const nextColor = COLOR_PALETTE[editMembers.length % COLOR_PALETTE.length];
-    setEditMembers([...editMembers, { name: trimmed, color: nextColor }]);
+    const unusedColor = COLOR_PALETTE.find(c => !editMembers.some(m => m.color === c));
+    const nextColor = unusedColor || COLOR_PALETTE[editMembers.length % COLOR_PALETTE.length];
+    setEditMembers([...editMembers, { id: generateMemberId(), name: trimmed, color: nextColor }]);
     setNewMemberName('');
   };
 
-  const handleRemoveMember = (index: number) => {
-    setEditMembers(editMembers.filter((_, i) => i !== index));
+  const handleRemoveMember = (id: string) => {
+    setEditMembers(editMembers.filter(m => m.id !== id));
   };
 
   // 設定モーダル内でメンバーの色を変更（タップで次の色に切り替え）
-  const handleChangeMemberColor = (index: number) => {
-    setEditMembers(editMembers.map((member, i) => {
-      if (i !== index) return member;
+  const handleChangeMemberColor = (id: string) => {
+    setEditMembers(editMembers.map(member => {
+      if (member.id !== id) return member;
       const currentIdx = COLOR_PALETTE.indexOf(member.color);
       const nextColor = COLOR_PALETTE[(currentIdx + 1) % COLOR_PALETTE.length];
       return { ...member, color: nextColor };
@@ -290,14 +439,15 @@ function App() {
     const roomRef = doc(db, 'rooms', roomId);
     await setDoc(roomRef, {
       title: editTitle.trim() || '買い出しリスト',
-      members: editMembers,
+      members: editMembers.map(({ name, color }) => ({ name, color })),
     }, { merge: true });
+    setFilterMemberId(null);
     setIsSettingsOpen(false);
   };
 
   const handleRandomAssign = () => {
     if (!roomId) return;
-    const undecidedItems = items.filter(item => item.assignee === '未定' && !item.completed);
+    const undecidedItems = items.filter(item => isItemAssignedToMember(item, UNDECIDED_MEMBER) && !item.completed);
     if (undecidedItems.length === 0 || members.length === 0 || isShuffling) return;
 
     setIsShuffling(true);
@@ -323,7 +473,7 @@ function App() {
   };
 
   // ------------------------------------------
-  // 7. テンプレート・AI生成・マイテンプレ処理
+  // 7. AI提案・テンプレート・マイテンプレ処理
   // ------------------------------------------
 
   const openTemplateModal = () => {
@@ -367,11 +517,12 @@ function App() {
       const roomRef = doc(db, 'rooms', roomId);
       batch.set(roomRef, {
         title: `${selectedEvent?.label || ''}買い出し（${peopleCount}人）`,
-        members: members,
+        members: members.map(({ name, color }) => ({ name, color })),
       }, { merge: true });
     }
 
     await batch.commit();
+    recordToHistory(itemsToAdd.map(i => i.name));
     setIsTemplateOpen(false);
   };
 
@@ -427,7 +578,6 @@ function App() {
         throw new Error(data.error || '生成に失敗しました');
       }
       if (Array.isArray(data.items) && data.items.length > 0) {
-        // 生成に成功したときだけ回数をカウント
         const updated = [...timestamps, now];
         localStorage.setItem(AI_RATE_LIMIT_KEY, JSON.stringify(updated));
         setAiGeneratedItems(data.items);
@@ -472,11 +622,12 @@ function App() {
       const roomRef = doc(db, 'rooms', roomId);
       batch.set(roomRef, {
         title: aiPrompt.trim().slice(0, 20),
-        members: members,
+        members: members.map(({ name, color }) => ({ name, color })),
       }, { merge: true });
     }
 
     await batch.commit();
+    recordToHistory(itemsToAdd.map(i => i.name));
     setIsTemplateOpen(false);
   };
 
@@ -519,12 +670,23 @@ function App() {
     });
 
     await batch.commit();
+    recordToHistory(template.items);
     setIsTemplateOpen(false);
   };
 
   const selectableMembers = [UNDECIDED_MEMBER, ...members];
-  const undecidedCount = items.filter(item => item.assignee === '未定' && !item.completed).length;
+  const undecidedCount = items.filter(item => isItemAssignedToMember(item, UNDECIDED_MEMBER) && !item.completed).length;
+  const completedCount = items.filter(item => item.completed).length;
+  const activeFilterMember = filterMemberId
+    ? selectableMembers.find(m => m.id === filterMemberId) || null
+    : null;
+  const displayedItems = activeFilterMember
+    ? items.filter(item => isItemAssignedToMember(item, activeFilterMember))
+    : items;
   const previewItems = generateTemplateItems(eventType, peopleCount);
+
+  // 履歴から定番日用品と重複しないものを抽出
+  const uniqueHistoryItems = purchaseHistory.filter(name => !STAPLE_ITEMS.includes(name));
 
   // ==========================================
   // 8. 画面の切り替え（roomIdがなければトップ画面へ）
@@ -540,7 +702,7 @@ function App() {
     <div style={{ maxWidth: '400px', margin: '0 auto', padding: '20px', fontFamily: 'sans-serif', minHeight: '100vh', position: 'relative' }}>
       
       {/* ヘッダー */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', gap: '8px' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', gap: '8px' }}>
         <h1 style={{ fontSize: '20px', margin: 0, borderBottom: '2px solid #333', paddingBottom: '5px', wordBreak: 'break-word' }}>
           {roomTitle}
         </h1>
@@ -549,7 +711,7 @@ function App() {
             onClick={openTemplateModal}
             style={{ padding: '7px 10px', borderRadius: '20px', border: 'none', backgroundColor: '#FFF3E0', color: '#E65100', fontWeight: 'bold', cursor: 'pointer', fontSize: '12px' }}
           >
-            ✨ テンプレ
+            ✨ AI提案
           </button>
           <button 
             onClick={openSettings}
@@ -572,25 +734,106 @@ function App() {
         </div>
       </div>
 
-      {/* メンバー一覧 */}
-      <div style={{ display: 'flex', gap: '12px', marginBottom: '20px', flexWrap: 'wrap' }}>
-        {members.map((member, index) => (
-          <div key={`${member.name}-${index}`} style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-            <div style={{ width: '18px', height: '18px', backgroundColor: member.color, borderRadius: '4px' }}></div>
-            <span style={{ fontSize: '14px' }}>{member.name}</span>
-          </div>
-        ))}
+      {/* メンバー一覧（タップで自分の担当分だけに絞り込み） */}
+      <div style={{ marginBottom: '18px' }}>
+        <div style={{ fontSize: '11px', color: '#888', marginBottom: '6px' }}>
+          タップで担当分だけ絞り込み
+        </div>
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            onClick={() => setFilterMemberId(null)}
+            style={{
+              display: 'flex', alignItems: 'center', gap: '4px',
+              padding: '6px 11px', borderRadius: '20px',
+              border: filterMemberId === null ? '1.5px solid #333' : '1.5px solid #e0e0e0',
+              backgroundColor: filterMemberId === null ? '#333' : '#fff',
+              color: filterMemberId === null ? '#fff' : '#555',
+              fontWeight: filterMemberId === null ? 'bold' : 'normal',
+              fontSize: '12px', cursor: 'pointer', transition: 'all 0.15s',
+            }}
+          >
+            全員 ({items.length})
+          </button>
+
+          {members.map((member) => {
+            const count = items.filter(i => isItemAssignedToMember(i, member)).length;
+            const isSelected = filterMemberId === member.id;
+            return (
+              <button
+                type="button"
+                key={member.id}
+                onClick={() => setFilterMemberId(isSelected ? null : member.id)}
+                style={{
+                  display: 'flex', alignItems: 'center', gap: '5px',
+                  padding: '6px 11px', borderRadius: '20px',
+                  border: isSelected ? `2px solid ${member.color}` : '1.5px solid #e0e0e0',
+                  backgroundColor: isSelected ? '#FFF8F0' : '#fff',
+                  color: '#222',
+                  fontWeight: isSelected ? 'bold' : 'normal',
+                  fontSize: '12px', cursor: 'pointer', transition: 'all 0.15s',
+                }}
+              >
+                <div style={{ width: '12px', height: '12px', backgroundColor: member.color, borderRadius: '3px', flexShrink: 0 }}></div>
+                <span>{member.name}</span>
+                <span style={{ color: '#888', fontSize: '11px' }}>({count})</span>
+              </button>
+            );
+          })}
+
+          {items.some(i => isItemAssignedToMember(i, UNDECIDED_MEMBER)) && (
+            <button
+              type="button"
+              onClick={() => setFilterMemberId(filterMemberId === UNDECIDED_MEMBER.id ? null : UNDECIDED_MEMBER.id)}
+              style={{
+                display: 'flex', alignItems: 'center', gap: '5px',
+                padding: '6px 11px', borderRadius: '20px',
+                border: filterMemberId === UNDECIDED_MEMBER.id ? '2px solid #999' : '1.5px solid #e0e0e0',
+                backgroundColor: filterMemberId === UNDECIDED_MEMBER.id ? '#f0f0f0' : '#fff',
+                color: '#555',
+                fontWeight: filterMemberId === UNDECIDED_MEMBER.id ? 'bold' : 'normal',
+                fontSize: '12px', cursor: 'pointer',
+              }}
+            >
+              <div style={{ width: '12px', height: '12px', backgroundColor: UNDECIDED_MEMBER.color, borderRadius: '3px' }}></div>
+              <span>未定 ({items.filter(i => isItemAssignedToMember(i, UNDECIDED_MEMBER)).length})</span>
+            </button>
+          )}
+        </div>
       </div>
 
+      {/* 絞り込み中の通知バー */}
+      {activeFilterMember && (
+        <div
+          style={{
+            display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+            backgroundColor: '#FFF3E0', color: '#E65100',
+            padding: '8px 12px', borderRadius: '8px', marginBottom: '16px', fontSize: '12px', fontWeight: 'bold',
+          }}
+        >
+          <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <span style={{ width: '11px', height: '11px', backgroundColor: activeFilterMember.color, borderRadius: '3px', display: 'inline-block', border: '1px solid rgba(0,0,0,0.15)' }}></span>
+            「{activeFilterMember.name}」の担当分のみ表示中（{displayedItems.length}件）
+          </span>
+          <button
+            type="button"
+            onClick={() => setFilterMemberId(null)}
+            style={{ background: 'none', border: 'none', color: '#E65100', textDecoration: 'underline', cursor: 'pointer', fontSize: '12px', fontWeight: 'bold' }}
+          >
+            解除
+          </button>
+        </div>
+      )}
+
       {/* ランダム割り振りボタン */}
-      {undecidedCount > 0 && members.length > 0 && (
+      {!activeFilterMember && undecidedCount > 0 && members.length > 0 && (
         <button
           onClick={handleRandomAssign}
           disabled={isShuffling}
           style={{
             width: '100%',
             padding: '12px',
-            marginBottom: '25px',
+            marginBottom: '22px',
             borderRadius: '10px',
             border: 'none',
             backgroundColor: isShuffling ? '#999' : '#333',
@@ -624,15 +867,31 @@ function App() {
               boxShadow: '0 3px 8px rgba(240, 125, 13, 0.3)',
             }}
           >
-            ✨ AI・テンプレからリストを作成
+            ✨ AI提案・テンプレからリストを作成
+          </button>
+        </div>
+      )}
+
+      {/* 絞り込み結果が0件のとき */}
+      {items.length > 0 && displayedItems.length === 0 && activeFilterMember && (
+        <div style={{ textAlign: 'center', padding: '32px 16px', backgroundColor: '#fafafa', borderRadius: '12px', border: '1px dashed #ddd', marginBottom: '20px' }}>
+          <p style={{ margin: '0 0 12px', color: '#666', fontSize: '13px' }}>
+            「{activeFilterMember.name}」の担当アイテムはまだありません
+          </p>
+          <button
+            type="button"
+            onClick={() => setFilterMemberId(null)}
+            style={{ padding: '8px 16px', borderRadius: '20px', border: '1px solid #ccc', backgroundColor: '#fff', fontSize: '12px', cursor: 'pointer' }}
+          >
+            全員のリストを表示する
           </button>
         </div>
       )}
 
       {/* アイテム一覧 */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '18px', paddingBottom: '80px' }}>
-        {items.map((item, idx) => {
-          const isTarget = isShuffling && item.assignee === '未定' && !item.completed;
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '18px', paddingBottom: '24px' }}>
+        {displayedItems.map((item, idx) => {
+          const isTarget = isShuffling && isItemAssignedToMember(item, UNDECIDED_MEMBER) && !item.completed;
           const tempMember = isTarget ? members[(shuffleTick + idx) % members.length] : null;
           const displayColor = tempMember ? tempMember.color : item.color;
           const displayAssignee = tempMember ? tempMember.name : item.assignee;
@@ -651,7 +910,7 @@ function App() {
               <button
                 type="button"
                 aria-label="完了を切り替え"
-                onClick={(e) => toggleComplete(item.id, item.completed, e)}
+                onClick={(e) => toggleComplete(item, e)}
                 style={{
                   width: '32px', height: '32px',
                   backgroundColor: displayColor,
@@ -741,20 +1000,45 @@ function App() {
         })}
       </div>
 
-      {/* 景品表示法（ステマ規制）対応のPR表記 */}
-      {items.some(item => item.category === 'gear') && (
-        <p style={{ textAlign: 'center', fontSize: '11px', color: '#999', marginTop: '-50px', marginBottom: '20px' }}>
-          ※商品リンクにはアフィリエイト（PR）が含まれます
-        </p>
+      {/* 完了済みを一括削除ボタン */}
+      {completedCount > 0 && (
+        <div style={{ textAlign: 'center', marginBottom: '24px' }}>
+          <button
+            type="button"
+            onClick={handleDeleteCompleted}
+            style={{
+              padding: '9px 16px',
+              borderRadius: '20px',
+              border: '1px solid #FFCDD2',
+              backgroundColor: '#FFF5F5',
+              color: '#C62828',
+              fontSize: '12px',
+              fontWeight: 'bold',
+              cursor: 'pointer',
+            }}
+          >
+            🗑️ 完了済みの{completedCount}件を一括削除
+          </button>
+        </div>
       )}
 
-      {/* 広告枠とフッター */}
-      <AdBanner />
-      <Footer />
+      {/* 下部余白確保 */}
+      <div style={{ paddingBottom: '56px' }}>
+        {/* 景品表示法（ステマ規制）対応のPR表記 */}
+        {items.some(item => item.category === 'gear') && (
+          <p style={{ textAlign: 'center', fontSize: '11px', color: '#999', marginTop: '0', marginBottom: '16px' }}>
+            ※商品リンクにはアフィリエイト（PR）が含まれます
+          </p>
+        )}
+
+        {/* 広告枠とフッター */}
+        <AdBanner />
+        <Footer />
+      </div>
 
       {/* 右下の追加ボタン（＋） */}
       <button 
-        onClick={() => setIsModalOpen(true)} 
+        onClick={openAddModal} 
         style={{ position: 'fixed', bottom: '30px', right: '30px', width: '60px', height: '60px', borderRadius: '30px', backgroundColor: COLOR_PALETTE[0], color: 'white', fontSize: '30px', border: 'none', boxShadow: '0 4px 10px rgba(0,0,0,0.2)', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
       >
         ＋
@@ -801,22 +1085,25 @@ function App() {
 
             <h3 style={{ fontSize: '14px', marginBottom: '10px', color: '#666' }}>担当者を変更</h3>
             <div style={{ display: 'flex', gap: '8px', marginBottom: '25px', flexWrap: 'wrap' }}>
-              {selectableMembers.map((member, index) => (
-                <button
-                  key={`${member.name}-${index}`}
-                  onClick={() => setEditItemMember(member)}
-                  style={{
-                    padding: '8px 12px', borderRadius: '20px', cursor: 'pointer',
-                    border: editItemMember.name === member.name ? `2px solid ${member.color}` : '2px solid transparent',
-                    backgroundColor: editItemMember.name === member.name ? '#fff' : '#f5f5f5',
-                    fontWeight: editItemMember.name === member.name ? 'bold' : 'normal',
-                    display: 'flex', alignItems: 'center', gap: '5px'
-                  }}
-                >
-                  <div style={{ width: '12px', height: '12px', backgroundColor: member.color, borderRadius: '3px' }}></div>
-                  {member.name}
-                </button>
-              ))}
+              {selectableMembers.map((member) => {
+                const isSelected = editItemMember.id === member.id;
+                return (
+                  <button
+                    key={member.id}
+                    onClick={() => setEditItemMember(member)}
+                    style={{
+                      padding: '8px 12px', borderRadius: '20px', cursor: 'pointer',
+                      border: isSelected ? `2px solid ${member.color}` : '2px solid transparent',
+                      backgroundColor: isSelected ? '#fff' : '#f5f5f5',
+                      fontWeight: isSelected ? 'bold' : 'normal',
+                      display: 'flex', alignItems: 'center', gap: '5px'
+                    }}
+                  >
+                    <div style={{ width: '12px', height: '12px', backgroundColor: member.color, borderRadius: '3px' }}></div>
+                    {member.name}
+                  </button>
+                );
+              })}
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
@@ -827,11 +1114,11 @@ function App() {
         </div>
       )}
 
-      {/* テンプレートモーダル */}
+      {/* AI提案・テンプレートモーダル */}
       {isTemplateOpen && (
         <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', zIndex: 10 }}>
           <div style={{ backgroundColor: 'white', padding: '20px', borderRadius: '12px', width: '100%', maxWidth: '360px', boxShadow: '0 4px 20px rgba(0,0,0,0.2)', maxHeight: '85vh', overflowY: 'auto' }}>
-            <h2 style={{ marginTop: 0, fontSize: '18px', marginBottom: '12px' }}>✨ リストを作成</h2>
+            <h2 style={{ marginTop: 0, fontSize: '18px', marginBottom: '12px' }}>✨ AI提案・リスト作成</h2>
 
             <div style={{ display: 'flex', gap: '4px', marginBottom: '16px', backgroundColor: '#f0f0f0', padding: '4px', borderRadius: '8px' }}>
               <button
@@ -843,7 +1130,7 @@ function App() {
                   boxShadow: templateTab === 'ai' ? '0 1px 3px rgba(0,0,0,0.1)' : 'none',
                 }}
               >
-                ✨ AI生成
+                ✨ AI提案
               </button>
               <button
                 onClick={() => setTemplateTab('preset')}
@@ -1082,13 +1369,13 @@ function App() {
         </div>
       )}
 
-      {/* アイテム追加モーダル */}
+      {/* アイテム追加モーダル（自由入力 ＋ ワンタップ履歴・日用品復活） */}
       {isModalOpen && (
         <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', zIndex: 10 }}>
-          <div style={{ backgroundColor: 'white', padding: '20px', borderRadius: '12px', width: '100%', maxWidth: '350px', boxShadow: '0 4px 20px rgba(0,0,0,0.2)' }}>
+          <div style={{ backgroundColor: 'white', padding: '20px', borderRadius: '12px', width: '100%', maxWidth: '360px', boxShadow: '0 4px 20px rgba(0,0,0,0.2)', maxHeight: '88vh', overflowY: 'auto' }}>
             <h2 style={{ marginTop: 0, fontSize: '18px', marginBottom: '15px' }}>買うものを追加</h2>
             
-            <div style={{ display: 'flex', gap: '8px', marginBottom: '20px' }}>
+            <div style={{ display: 'flex', gap: '8px', marginBottom: '16px' }}>
               <input 
                 type="text" 
                 placeholder="商品名（例：焼きそば）" 
@@ -1107,30 +1394,114 @@ function App() {
               />
             </div>
             
-            <h3 style={{ fontSize: '14px', marginBottom: '10px', color: '#666' }}>担当者を選択</h3>
-            <div style={{ display: 'flex', gap: '8px', marginBottom: '25px', flexWrap: 'wrap' }}>
-              {selectableMembers.map((member, index) => (
-                <button 
-                  key={`${member.name}-${index}`} 
-                  onClick={() => setSelectedMember(member)} 
-                  style={{ 
-                    padding: '8px 12px', borderRadius: '20px', cursor: 'pointer', 
-                    border: selectedMember.name === member.name ? `2px solid ${member.color}` : '2px solid transparent', 
-                    backgroundColor: selectedMember.name === member.name ? '#fff' : '#f5f5f5', 
-                    fontWeight: selectedMember.name === member.name ? 'bold' : 'normal', 
-                    display: 'flex', alignItems: 'center', gap: '5px' 
-                  }}
-                >
-                  <div style={{ width: '12px', height: '12px', backgroundColor: member.color, borderRadius: '3px' }}></div>
-                  {member.name}
-                </button>
-              ))}
+            <h3 style={{ fontSize: '13px', marginBottom: '8px', color: '#666' }}>担当者を選択</h3>
+            <div style={{ display: 'flex', gap: '8px', marginBottom: '18px', flexWrap: 'wrap' }}>
+              {selectableMembers.map((member) => {
+                const isSelected = selectedMember.id === member.id;
+                return (
+                  <button 
+                    key={member.id} 
+                    onClick={() => setSelectedMember(member)} 
+                    style={{ 
+                      padding: '7px 11px', borderRadius: '20px', cursor: 'pointer', fontSize: '13px',
+                      border: isSelected ? `2px solid ${member.color}` : '2px solid transparent', 
+                      backgroundColor: isSelected ? '#fff' : '#f5f5f5', 
+                      fontWeight: isSelected ? 'bold' : 'normal', 
+                      display: 'flex', alignItems: 'center', gap: '5px' 
+                    }}
+                  >
+                    <div style={{ width: '11px', height: '11px', backgroundColor: member.color, borderRadius: '3px' }}></div>
+                    {member.name}
+                  </button>
+                );
+              })}
             </div>
             
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
-              <button onClick={() => setIsModalOpen(false)} style={{ padding: '8px 16px', borderRadius: '6px', border: 'none', backgroundColor: '#eee', cursor: 'pointer' }}>キャンセル</button>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginBottom: '18px' }}>
+              <button onClick={() => setIsModalOpen(false)} style={{ padding: '8px 16px', borderRadius: '6px', border: 'none', backgroundColor: '#eee', cursor: 'pointer' }}>閉じる</button>
               <button onClick={handleSave} style={{ padding: '8px 16px', borderRadius: '6px', border: 'none', backgroundColor: COLOR_PALETTE[0], color: 'white', cursor: 'pointer', fontWeight: 'bold' }}>追加する</button>
             </div>
+
+            {/* ワンタップ追加エリア（過去の買い物履歴 ＆ よく買う日用品・食材） */}
+            <div style={{ borderTop: '1px solid #eee', paddingTop: '14px' }}>
+              {quickAddedNotice && (
+                <div style={{ backgroundColor: '#E8F5E9', color: '#2E7D32', padding: '7px 10px', borderRadius: '6px', fontSize: '12px', fontWeight: 'bold', marginBottom: '10px', textAlign: 'center' }}>
+                  ✅ {quickAddedNotice}
+                </div>
+              )}
+
+              {/* 過去の買い物履歴 */}
+              {uniqueHistoryItems.length > 0 && (
+                <div style={{ marginBottom: '14px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                    <span style={{ fontSize: '12px', fontWeight: 'bold', color: '#555' }}>
+                      🕒 過去の買い物履歴（タップで再追加）
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleClearHistory}
+                      style={{ background: 'none', border: 'none', color: '#999', fontSize: '11px', cursor: 'pointer', textDecoration: 'underline', padding: 0 }}
+                    >
+                      履歴消去
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                    {uniqueHistoryItems.slice(0, 12).map((histName, idx) => {
+                      const inActiveList = items.some(i => i.name === histName && !i.completed);
+                      return (
+                        <button
+                          key={`${histName}-${idx}`}
+                          type="button"
+                          onClick={() => handleQuickAddItem(histName)}
+                          style={{
+                            padding: '6px 10px',
+                            borderRadius: '16px',
+                            border: inActiveList ? '1px solid #FFE0B2' : '1px solid #ddd',
+                            backgroundColor: inActiveList ? '#FFF8E1' : '#f9f9f9',
+                            color: inActiveList ? '#E65100' : '#333',
+                            fontSize: '12px',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          ＋ {histName}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* よく買う日用品・食材 */}
+              <div>
+                <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#555', marginBottom: '6px' }}>
+                  🛒 よく買う日用品・食材（ワンタップ追加）
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                  {STAPLE_ITEMS.map((staple) => {
+                    const inActiveList = items.some(i => i.name === staple && !i.completed);
+                    return (
+                      <button
+                        key={staple}
+                        type="button"
+                        onClick={() => handleQuickAddItem(staple)}
+                        style={{
+                          padding: '6px 10px',
+                          borderRadius: '16px',
+                          border: inActiveList ? '1px solid #FFE0B2' : '1px solid #e0e0e0',
+                          backgroundColor: inActiveList ? '#FFF8E1' : '#fff',
+                          color: inActiveList ? '#E65100' : '#333',
+                          fontSize: '12px',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        ＋ {staple}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
           </div>
         </div>
       )}
@@ -1154,12 +1525,12 @@ function App() {
               メンバー（色の四角をタップで色変更）
             </label>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '12px', maxHeight: '220px', overflowY: 'auto' }}>
-              {editMembers.map((member, index) => (
-                <div key={index} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 10px', backgroundColor: '#f9f9f9', borderRadius: '6px' }}>
+              {editMembers.map((member) => (
+                <div key={member.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 10px', backgroundColor: '#f9f9f9', borderRadius: '6px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <button
                       type="button"
-                      onClick={() => handleChangeMemberColor(index)}
+                      onClick={() => handleChangeMemberColor(member.id)}
                       title="タップして色を変更"
                       style={{
                         width: '22px', height: '22px', backgroundColor: member.color,
@@ -1170,7 +1541,7 @@ function App() {
                   </div>
                   <button 
                     type="button"
-                    onClick={() => handleRemoveMember(index)}
+                    onClick={() => handleRemoveMember(member.id)}
                     style={{ background: 'none', border: 'none', color: '#999', cursor: 'pointer', fontSize: '16px' }}
                   >
                     ✕
